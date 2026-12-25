@@ -13,6 +13,7 @@ import math
 import re
 from pathlib import Path
 
+from . import spans as prose
 from .models import Finding, Location
 from .parsers import iter_files
 
@@ -114,15 +115,27 @@ def scan_patterns(root: Path, rules: list[dict]) -> list[Finding]:
         language = language_for(path)
         rel = path.relative_to(root).as_posix()
         low_trust = bool(LOW_TRUST_PATH.search(rel))
+        spans: list[tuple[int, int]] | None = None
         for rule in rules:
             if language not in (rule.get("languages") or []):
                 continue
             if "_path" in rule and not rule["_path"].search(rel):
                 continue
+            # A sink rule that matches inside a comment or a string literal found
+            # prose, not code. Rules whose subject really is data (a command inside
+            # a config string) opt out with scan_context: any.
+            if rule.get("scan_context") == "any":
+                prose_spans: list[tuple[int, int]] = []
+            else:
+                if spans is None:
+                    spans = prose.prose_spans(text, language or "")
+                prose_spans = spans
             hits = 0
             for match in rule["_regex"].finditer(text):
                 if hits >= MAX_FINDINGS_PER_RULE_PER_FILE:
                     break
+                if prose_spans and prose.in_prose(match.start(), prose_spans):
+                    continue
                 line_start = text.rfind("\n", 0, match.start()) + 1
                 line_end = text.find("\n", match.start())
                 line = text[line_start: len(text) if line_end == -1 else line_end]
