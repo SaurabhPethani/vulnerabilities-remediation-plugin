@@ -93,7 +93,7 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${{ steps.decide.outputs.version }}"
-          python3 tools/plugin_release.py bump --root . --apply --out dist
+          python3 tools/plugin_release.py bump --root . --apply --out dist > dist/bump.json
           cat dist/bump.json
           git add plugin.json CHANGELOG.md
           # [skip release] keeps a re-triggered run from bumping a second time.
