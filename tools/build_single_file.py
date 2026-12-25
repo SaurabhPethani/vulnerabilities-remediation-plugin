@@ -14,7 +14,6 @@ is encoded, escaped or minified: a reviewer sees the same code as in the reposit
 
 from __future__ import annotations
 
-import __future__
 import argparse
 import json
 import re
