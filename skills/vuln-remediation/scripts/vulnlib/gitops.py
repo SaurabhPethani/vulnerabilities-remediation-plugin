@@ -97,6 +97,13 @@ def exclude_from_git(root: Path, pattern: str = SCAN_ARTIFACT) -> None:
 
 
 def commit_all(root: Path, message: str, author: str = "openhands") -> str:
+    code, _ = run(root, "var", "GIT_AUTHOR_IDENT")
+    if code != 0:
+        raise GitError(
+            "git has no author identity, so the remediation cannot be committed: "
+            "set user.name and user.email (for example "
+            "`git config --global user.email you@example.com`) and retry"
+        )
     exclude_from_git(root)
     code, out = run(root, "add", "-A")
     if code != 0:

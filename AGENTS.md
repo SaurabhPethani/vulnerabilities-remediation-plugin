@@ -57,6 +57,10 @@ There is no build step and no runtime dependency beyond the Python 3.11+ standar
 - A `Package` gets `declared` only when the file it came from holds the version we can edit. That
   flag decides whether a fix may be automated.
 - Rules are data, not code. Add JSON and a test; keep rule ids stable.
+- Tests must not depend on the machine: `tests/conftest.py` sets `GIT_AUTHOR_*`/`GIT_COMMITTER_*`
+  because CI runners have no git identity and several tests commit. Local runs hide this, since a
+  developer's `~/.gitconfig` supplies one. Verify with
+  `env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null python3 -m pytest tests -q`.
 - Tests must not hit the network. Stub `OsvClient.query_batch`/`get_vuln` as `tests/test_e2e.py` does.
 - Fixture secrets are fake. Never replace them with realistic-looking live credentials.
 

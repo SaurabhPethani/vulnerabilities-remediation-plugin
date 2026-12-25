@@ -3,6 +3,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 import publish_pr
 import remediate
 from vulnlib import gitops, osv, report, triage
@@ -319,3 +321,35 @@ def test_commit_excludes_scan_artifacts(tmp_path):
     tracked = gitops.run(repo, "ls-files")[1]
     assert "package.json" in tracked
     assert ".vulnscan" not in tracked
+
+
+def test_commit_without_git_identity_fails_with_guidance(tmp_path, monkeypatch):
+    """CI runners have no identity; the error must tell the operator what to set."""
+    for key in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.delenv(key, raising=False)
+    # isolate from the developer's own git config, which normally supplies an identity
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+    root = tmp_path / "repo"
+    root.mkdir()
+    gitops.run(root, "init", "-b", "main")
+    (root / "a.txt").write_text("a\n")
+
+    with pytest.raises(gitops.GitError) as excinfo:
+        gitops.commit_all(root, "test commit")
+
+    message = str(excinfo.value)
+    assert "author identity" in message
+    assert "user.email" in message
+
+
+def test_commit_works_with_env_identity(tmp_path, monkeypatch):
+    for key, value in {"GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                       "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@example.invalid"}.items():
+        monkeypatch.setenv(key, value)
+    root = tmp_path / "repo"
+    root.mkdir()
+    gitops.run(root, "init", "-b", "main")
+    (root / "a.txt").write_text("a\n")
+
+    assert gitops.commit_all(root, "test commit")
