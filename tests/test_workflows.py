@@ -51,6 +51,8 @@ def test_pull_requests_are_never_merged_by_automation():
 def test_release_workflow_skips_its_own_commit():
     text = (WORKFLOWS / "release.yml").read_text()
     assert "[skip release]" in text
+    assert "git diff --cached --quiet" in text, "a merge that already bumped the version must not fail"
+    assert "refs/tags/v${VERSION}" in text, "re-running a release must not fail on an existing tag"
     assert "plugin_release.py bump" in text
     assert "gh release create" in text
     assert "sha256" in text or "*.sha256" in text

@@ -73,10 +73,19 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add plugin.json CHANGELOG.md
-          git commit -m "chore(release): v${VERSION} [skip release]"
-          git tag -a "v${VERSION}" -m "v${VERSION}"
-          git push origin HEAD:main
-          git push origin "v${VERSION}"
+          if git diff --cached --quiet; then
+            # the merge already carried the version bump; tag it as is
+            echo "version already set on the branch; tagging without a new commit"
+          else
+            git commit -m "chore(release): v${VERSION} [skip release]"
+            git push origin HEAD:main
+          fi
+          if git rev-parse -q --verify "refs/tags/v${VERSION}" >/dev/null; then
+            echo "tag v${VERSION} already exists; leaving it alone"
+          else
+            git tag -a "v${VERSION}" -m "v${VERSION}"
+            git push origin "v${VERSION}"
+          fi
 
       - name: Build the bundle for this version
         if: steps.plan.outputs.released == 'true'
