@@ -3,7 +3,7 @@
 import json
 import zipfile
 
-from build_agensi_package import MAX_FILES, SKILL, build, check, collected
+from build_agensi_package import MAX_FILES, SKILL, SINGLE_FILE, build, check, collected, entries
 from conftest import REPO_ROOT
 
 
@@ -14,6 +14,7 @@ def test_the_package_is_uploadable(tmp_path):
     archive = tmp_path / manifest["archive"]
     names = zipfile.ZipFile(archive).namelist()
     assert [n for n in names if n.endswith("SKILL.md")] == ["SKILL.md"], "one skill, not a pack"
+    assert SINGLE_FILE in names, "harnesses that copy one script out need the single file"
     assert not any("__pycache__" in n or n.endswith(".pyc") for n in names)
     assert (tmp_path / "agensi-manifest.json").exists()
 
@@ -25,11 +26,12 @@ def test_the_package_carries_the_permissions_section():
 
 def test_a_binary_file_would_be_refused(tmp_path):
     skill = tmp_path / "skill"
-    (skill).mkdir()
+    skill.mkdir()
     (skill / "SKILL.md").write_text("---\nname: x\ndescription: y\n---\n## What this needs\n")
     (skill / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00")
 
-    problems = check(collected(skill), skill)
+    rows = entries(tmp_path / "out", "9.9.9", skill)
+    problems = check(rows)
 
     assert any("not text" in problem for problem in problems)
 

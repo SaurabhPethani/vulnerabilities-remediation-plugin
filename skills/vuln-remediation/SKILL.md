@@ -41,6 +41,9 @@ SKILL_DIR="$(dirname "$(find / -path '*/skills/vuln-remediation/SKILL.md' 2>/dev
   environment for that one repository's branch and pull request. No scan or fix stage reads it.
 - **Writes, inside the target repository only.** The fix edits, a `vulnfix/*` branch, and scan
   artefacts under `.vulnscan/`, which is kept out of git.
+- **One file, when the folder cannot be written whole.** `vuln-remediation.generated.py` carries
+  every module and both rule tables in one file for harnesses that run a script from a temporary
+  copy. It compiles its own sections and reads nothing else; its commands match `scripts/`.
 
 ## Non-negotiable rules
 

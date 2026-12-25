@@ -104,6 +104,10 @@ shortcut into it.
 
 ## Marketplace package
 
+`python3 tools/build_single_file.py` generates `vuln-remediation.generated.py`: every module and both
+rule tables in one file, for harnesses that run a script from a temporary copy and cannot see the
+folder beside it. Modules appear verbatim under markers; the loader compiles its own sections.
+
 `python3 tools/build_agensi_package.py` builds the skill-only package for
 [Agensi](https://www.agensi.io) and checks it against their upload limits (100 files, 5 MB, text only,
 one `SKILL.md`). The listing copy, the permissions statement the review reads, and the pricing

@@ -104,3 +104,12 @@ def test_the_scanners_own_rule_tables_are_never_scanned():
 
     scanned = {path.name for path in parsers.iter_files(rules.parent)}
     assert "patterns.json" not in scanned
+
+
+def test_generated_artefacts_are_out_of_scope():
+    """A build output restates code that is scanned where it is written."""
+    from vulnlib import ignore
+
+    ignores = ignore.Ignores(root=ignore.rule_tables().parent.parent, patterns=[])
+    assert ignores.reason("vuln-remediation.generated.py") == ignore.GENERATED
+    assert ignores.reason("vulnlib/parsers.py") is None
