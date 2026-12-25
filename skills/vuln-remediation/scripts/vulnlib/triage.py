@@ -257,7 +257,11 @@ def build_fix_units(findings: list[Finding]) -> list[FixUnit]:
             strategy = "patch"
             risk = {"critical": "medium", "high": "medium"}.get(severity, "low")
             automated = False
-            title = f"Fix {len(members)} × {members[0].title.lower()} in {key[1]}"
+            where = f" in {key[1]}" if key[1] else ""
+            if len(members) == 1:
+                title = f"{members[0].title}{where}"
+            else:
+                title = f"{len(members)} findings{where}: {members[0].title}"
             summary = "Requires a code change the agent proposes and a reviewer confirms."
 
         unit = FixUnit(

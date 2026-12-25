@@ -97,6 +97,27 @@ def test_pr_body_is_reviewable_and_contains_no_secret_material():
     assert "fb-secret" not in body
 
 
+def test_code_unit_titles_keep_the_model_sentence_and_name_the_file():
+    """A PR heading is read first; "Fix 1 x lowercase sentence" is not a heading."""
+    from vulnlib.models import Finding, Location
+
+    def code(fid, title, path, rule="pattern:x"):
+        return Finding(id=fid, source="semantic", kind="code", title=title, severity="high",
+                       location=Location(file=path, line=3), evidence="input reaches sink",
+                       rule_id=rule)
+
+    single = triage.build_fix_units([code("VR-0001", "Unauthenticated GET writes a row", "hello/views.py")])
+    assert single[0].title == "Unauthenticated GET writes a row in hello/views.py"
+
+    pair = triage.build_fix_units([
+        code("VR-0002", "Unauthenticated GET writes a row", "hello/views.py", rule="pattern:same"),
+        code("VR-0003", "Also unauthenticated GET writes a row", "hello/views.py", rule="pattern:same"),
+    ])
+    joined = [u for u in pair if u.title.startswith("2 findings")]
+    assert joined, [u.title for u in pair]
+    assert joined[0].title == "2 findings in hello/views.py: Unauthenticated GET writes a row"
+
+
 def test_title_reflects_severity_counts():
     scan = build_scan()
     title = report.suggest_title(scan)
