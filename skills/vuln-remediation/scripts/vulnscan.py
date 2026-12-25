@@ -20,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from vulnlib import osv, parsers, patterns, report, semantic, triage  # noqa: E402
+from vulnlib import ignore, osv, parsers, patterns, report, semantic, triage  # noqa: E402
 from vulnlib.models import SEVERITY_RANK, ScanResult, finding_from_dict, package_from_dict  # noqa: E402
 
 MAX_PACKAGES = 3000
@@ -202,6 +202,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
         findings.extend(patterns.scan_secrets(root, secret_rules))
         scan_meta["rules_version"] = "bundled/1"
 
+    scan_meta["scope"] = ignore.load(root).summary()
     findings = triage.finalize(triage.dedupe(findings))
     fix_units = triage.build_fix_units(findings)
     tasks = semantic.select_tasks(root, limit=args.semantic_limit) if args.semantic else []

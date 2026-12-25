@@ -74,6 +74,19 @@ python3 "$SKILL_DIR/scripts/vulnscan.py" scan \
 Exit code `1` means findings at or above the threshold exist; that is expected, not an error.
 Read `<repo>/.vulnscan/report.md`. Do not re-derive what the report already states.
 
+Two things narrow what the scan reports, and `findings.json` records both under `scan.scope`:
+
+- **`.vulnignore`** at the repository root, one glob per line, `#` comments, `!` to re-include.
+  Generated and third-party trees (`node_modules`, `vendor`, `dist`, `.venv`, `target`, ...) are
+  always skipped and cannot be re-included. Deliberately vulnerable material (`fixtures`,
+  `testdata`, `__fixtures__`, ...) is skipped by default and can be re-included with `!`.
+- **Prose suppression**: a sink rule only fires on a match outside a comment or string literal, so
+  `eval(x)` quoted in a docstring is not reported. Rules whose subject is data rather than code
+  (`AI-002`, an `npx` line inside a JSON config) set `scan_context: any` and keep matching.
+
+If the repository has out-of-scope directories the scan reports as findings, propose a `.vulnignore`
+entry in the pull request rather than silently dropping the findings.
+
 If the network is unavailable, re-run with `--offline`; cached advisories still apply and the
 report records the mode. If there is no cache, dependency coverage is empty: say so explicitly.
 

@@ -38,6 +38,25 @@ Two kinds of evidence, deliberately separate:
   these yet, so the plugin ships a catalogue (`references/vuln-catalog.md`) and a ranked review
   queue, and requires every claimed finding to name an input, a sink, and a line that exists.
 
+### What a scan leaves alone
+
+A report is only useful if everything in it can be acted on, so scope is explicit and recorded in
+`findings.json` under `scan.scope`:
+
+- `node_modules`, `vendor`, `dist`, `build`, `.venv`, `target`, `site-packages` and similar trees are
+  always skipped. Nobody can fix a dependency inside them.
+- `fixtures/`, `testdata/`, `__fixtures__/`, `test-fixtures/` are skipped by default: material that
+  is vulnerable on purpose would otherwise dominate the report. `!` re-includes one.
+- Anything else goes in `.vulnignore` at the repository root - one glob per line, `#` comments,
+  `!` to re-include, `dir/` for a prefix. This repository ignores `tests/` because its tests ship
+  fake credentials and deliberately vulnerable manifests.
+
+Sink rules also only fire outside comments and string literals, so `eval()` quoted in a docstring is
+not a finding. Rules whose subject really is data - `AI-002` looks for an `npx` line inside a JSON
+config - opt out with `scan_context: any`.
+
+Pointed at its own repository, this plugin reports six mutable GitHub Actions refs and nothing else.
+
 ## Quick start
 
 The plugin has no Python dependencies; it uses the standard library and `git`.

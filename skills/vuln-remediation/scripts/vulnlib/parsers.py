@@ -18,15 +18,11 @@ import xml.etree.ElementTree as ET
 from dataclasses import replace
 from pathlib import Path
 
-from . import constraints
+from . import constraints, ignore
 from .models import Package
 
 MAX_FILE_BYTES = 8 * 1024 * 1024
-SKIP_DIRS = {
-    ".git", "node_modules", "vendor", "dist", "build", ".venv", "venv", "env",
-    "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", "target",
-    "site-packages", ".tox", ".next", ".nuxt", "coverage", ".idea", ".vscode",
-}
+SKIP_DIRS = ignore.ALWAYS_DIR_NAMES
 
 
 def _read_text(path: Path) -> str | None:
@@ -39,11 +35,13 @@ def _read_text(path: Path) -> str | None:
 
 
 def iter_files(root: Path):
+    ignores = ignore.load(root)
     for path in root.rglob("*"):
-        if any(part in SKIP_DIRS for part in path.relative_to(root).parts):
+        if not path.is_file():
             continue
-        if path.is_file():
-            yield path
+        if ignores.skip(_rel(path, root)):
+            continue
+        yield path
 
 
 def _rel(path: Path, root: Path) -> str:

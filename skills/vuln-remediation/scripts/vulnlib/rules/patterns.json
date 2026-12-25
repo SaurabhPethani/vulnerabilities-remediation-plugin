@@ -370,7 +370,8 @@
       "tags": [
         "supply-chain",
         "mcp"
-      ]
+      ],
+      "scan_context": "any"
     },
     {
       "id": "CI-001",

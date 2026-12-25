@@ -95,6 +95,12 @@ There is no build step and no runtime dependency beyond the Python 3.11+ standar
 - Bundle builds must stay reproducible: sorted paths, `date_time=(1980, 1, 1, 0, 0, 0)`, fixed
   compress level. A test compares two builds byte for byte; do not add wall-clock data or hashes of
   the working tree to the archive.
+- Scan scope lives in `vulnlib/ignore.py`: `iter_files` is the single walk every scanner uses, so a
+  new scanner gets `.vulnignore` for free. `ALWAYS_DIR_NAMES` cannot be re-included; `DEFAULT_DIR_NAMES`
+  can, with `!`. Prose suppression is `vulnlib/spans.py`; it is a lexer, not a parser, so it must never
+  raise on broken source - an unterminated string ends at EOF.
+- A rule that must match inside a string literal sets `scan_context: "any"` in `patterns.json`.
+  Without it the match is suppressed as prose, which is what the model detector `AI-002` needs.
 - Any workflow step that writes a git object (`git tag -a`, `git commit`) must configure
   `user.name`/`user.email` first. Runners have no identity, and the failure (`fatal: empty ident
   name`) only appears when that step actually runs, so it survives every passing CI run.
