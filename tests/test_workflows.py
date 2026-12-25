@@ -70,6 +70,25 @@ def test_release_configures_a_git_identity_before_tagging():
     assert text.index("git config user.name") < text.index('git tag -a "v${VERSION}"')
 
 
+def test_release_pr_explains_the_workflow_permission_trap():
+    """GitHub blocks Actions from opening PRs by default; the failure must say how to fix it."""
+    text = (WORKFLOWS / "release.yml").read_text()
+    assert "not permitted to create or approve pull requests" in text
+    assert "Allow GitHub Actions to create and approve pull requests" in text
+    assert "compare/main...${BRANCH}?expand=1" in text
+    assert "::error title=Release PR blocked::" in text
+    assert "created by automation on behalf of the maintainer" in text
+
+
+def test_release_pr_reuses_the_branch_a_failed_run_pushed():
+    """The branch outlives a failed PR creation; re-bumping would collide with it."""
+    text = (WORKFLOWS / "release.yml").read_text()
+    assert 'if git ls-remote --exit-code --heads origin "$BRANCH"' in text
+    assert "reusing $BRANCH" in text
+    assert "Stale release branch" in text
+    assert r"/^## \[/" in text, "the awk regex literal needs one backslash, its strings two"
+
+
 def test_release_publishes_tags_and_assets():
     text = (WORKFLOWS / "release.yml").read_text()
     assert "[skip release]" in text
