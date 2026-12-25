@@ -141,13 +141,22 @@ def build_inline_comments(scan: dict, remediation: dict, added: dict[str, list[i
             if not path or path not in added or not added[path]:
                 continue
             line = min(added[path])
+            # The unit summary is written at triage time, before anything is changed;
+            # once a fix is recorded it is the recorded change, not the plan, that belongs
+            # on the line a reviewer is looking at.
+            change = unit.get("change") or []
+            change = [change] if isinstance(change, str) else list(change)
+            change_text = "; ".join(item.strip() for item in change if item) or unit.get("summary") or ""
+            verification = unit.get("verification") or []
+            verification = [verification] if isinstance(verification, str) else list(verification)
             body = "\n".join(
                 filter(None, [
                     f"**{finding_id} · {finding['severity'].upper()} — {finding['title']}**",
                     "",
                     finding.get("evidence", ""),
                     "",
-                    f"**Change:** {unit.get('summary') or ''}".strip(),
+                    f"**Change:** {report._clip(change_text, 400)}",
+                    f"**Verified by:** {report._clip('; '.join(v for v in verification if v), 200)}" if verification else "",
                     f"**Reviewer question:** {finding.get('reviewer_focus') or 'Confirm the evidence applies here.'}",
                 ])
             )

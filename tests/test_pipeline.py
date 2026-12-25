@@ -595,6 +595,27 @@ def test_pr_body_keeps_full_detail_when_it_fits():
     assert body.count("<details>") == 4
 
 
+def test_a_code_comment_says_what_changed_not_what_was_planned(tmp_path):
+    """The summary is written at triage time; a reviewer looking at the line needs the diff."""
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "route.ts").write_text("export async function GET() {}\n")
+    scan = {"findings": [{"id": "VR-0010", "severity": "high", "title": "Unauthenticated GET /seed",
+                          "location": {"file": "app/route.ts", "line": 1},
+                          "evidence": "GET() runs DDL with no auth.",
+                          "reviewer_focus": "Do you need this outside local development?"}]}
+    unit = {"id": "FIX-08", "status": "applied", "finding_ids": ["VR-0010"],
+            "summary": "Requires a code change the agent proposes and a reviewer confirms.",
+            "change": ["app/route.ts:1 gated the handler behind SEED_SECRET"],
+            "verification": ["unverified: no test command found"]}
+
+    comments = publish_pr.build_inline_comments(scan, {"units": [unit]}, {"app/route.ts": [1]}, tmp_path)
+
+    body = comments[0]["body"]
+    assert "gated the handler behind SEED_SECRET" in body
+    assert "Requires a code change" not in body
+    assert "**Verified by:** unverified: no test command found" in body
+
+
 def test_dependency_unit_comments_on_the_manifest_line_it_changed(tmp_path):
     """The first real PR carried 0 inline comments: dependency findings have no file to anchor on."""
     (tmp_path / "package.json").write_text(json.dumps({
