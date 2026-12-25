@@ -5,6 +5,14 @@ All notable changes to this plugin are documented here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries are generated
 by `tools/plugin_release.py` from conventional commits when a pull request lands on `main`.
 
+## [1.5.0] - 2026-12-25
+
+### Added
+
+- Package the skill for Agensi
+
+[1.5.0]: https://github.com/SaurabhPethani/vulnerabilities-remediation-plugin/releases/tag/v1.5.0
+
 ## [1.4.2] - 2026-12-25
 
 ### Fixed
