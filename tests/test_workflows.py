@@ -77,7 +77,18 @@ def test_release_pr_explains_the_workflow_permission_trap():
     assert "Allow GitHub Actions to create and approve pull requests" in text
     assert "compare/main...${BRANCH}?expand=1" in text
     assert "::error title=Release PR blocked::" in text
+    assert "::error title=Release PR failed::" in text
     assert "created by automation on behalf of the maintainer" in text
+
+
+def test_every_failed_pr_creation_reports_the_manual_route():
+    """Matching on GitHub's wording is brittle: the escape hatch must not depend on it."""
+    text = (WORKFLOWS / "release.yml").read_text()
+    failure_block = text.split("if ! OUTPUT=$(gh pr create", 1)[1]
+    assert "### The release PR was not created" in failure_block
+    assert "compare/main...${BRANCH}?expand=1" in failure_block
+    assert "<details><summary>gh output</summary>" in failure_block
+    assert "::error title=Release PR failed::" in failure_block
 
 
 def test_release_pr_reuses_the_branch_a_failed_run_pushed():

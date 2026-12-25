@@ -159,22 +159,32 @@ jobs:
             --title "chore(release): v${VERSION}" \
             --body-file dist/pr-body.md \
             --label release 2>&1); then
+            {
+              echo "### The release PR was not created"
+              echo ""
+              echo "The branch is already pushed, so the pull request can be opened by hand:"
+              echo ""
+              echo "${{ github.server_url }}/${{ github.repository }}/compare/main...${BRANCH}?expand=1"
+              echo ""
+              echo "<details><summary>gh output</summary>"
+              echo ""
+              echo '```'
+              printf '%s\n' "$OUTPUT"
+              echo '```'
+              echo ""
+              echo "</details>"
+            } >> "$GITHUB_STEP_SUMMARY"
             if printf '%s' "$OUTPUT" | grep -q "not permitted to create or approve pull requests"; then
               {
-                echo "### The release PR could not be opened automatically"
                 echo ""
-                echo "GitHub Actions is not allowed to open pull requests in this repository."
-                echo "Enable *Settings -> Actions -> General -> Workflow permissions ->"
-                echo "Allow GitHub Actions to create and approve pull requests*, then re-run this workflow."
-                echo ""
-                echo "The branch is already pushed, so the pull request can also be opened by hand:"
-                echo ""
-                echo "${{ github.server_url }}/${{ github.repository }}/compare/main...${BRANCH}?expand=1"
+                echo "GitHub refuses to let a workflow token open pull requests here. Enable"
+                echo "*Settings -> Actions -> General -> Workflow permissions -> Allow GitHub Actions to create and approve pull requests*,"
+                echo "then re-run this workflow; it reuses the branch above."
               } >> "$GITHUB_STEP_SUMMARY"
               echo "::error title=Release PR blocked::Workflow permissions forbid creating pull requests. See the job summary."
-              exit 1
+            else
+              echo "::error title=Release PR failed::gh pr create failed. See the job summary for its output."
             fi
-            printf '%s\n' "$OUTPUT"
             exit 1
           fi
           echo "Opened release PR for v${VERSION}" >> "$GITHUB_STEP_SUMMARY"
