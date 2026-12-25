@@ -84,6 +84,9 @@ There is no build step and no runtime dependency beyond the Python 3.11+ standar
 - Bundle builds must stay reproducible: sorted paths, `date_time=(1980, 1, 1, 0, 0, 0)`, fixed
   compress level. A test compares two builds byte for byte; do not add wall-clock data or hashes of
   the working tree to the archive.
+- Any workflow step that writes a git object (`git tag -a`, `git commit`) must configure
+  `user.name`/`user.email` first. Runners have no identity, and the failure (`fatal: empty ident
+  name`) only appears when that step actually runs, so it survives every passing CI run.
 - No workflow writes to `main`. `release.yml` either tags a version main already carries
   (`publish`) or opens a `release/vX.Y.Z` PR with the bump (`open-pr`); `tools/plugin_release.py
   decide` owns that choice and the workflow must never grow a `git push origin HEAD:main`.
