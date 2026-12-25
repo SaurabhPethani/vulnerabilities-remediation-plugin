@@ -1,0 +1,105 @@
+name: release
+
+# Every merge to main becomes a release when the conventional commits in it
+# change the plugin: version bump, changelog, reproducible bundle, git tag and
+# a GitHub Release with the archive attached.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      level:
+        description: Force a version level instead of reading the commits
+        type: choice
+        default: auto
+        options: [auto, major, minor, patch]
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  gate:
+    name: gate
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: release
+    runs-on: ubuntu-latest
+    needs: gate
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      !contains(github.event.head_commit.message || '', '[skip release]')
+    outputs:
+      released: ${{ steps.plan.outputs.released }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Decide the version and prepare the changelog
+        id: plan
+        run: |
+          set -euo pipefail
+          LEVEL="${{ github.event.inputs.level || 'auto' }}"
+          mkdir -p dist
+          python tools/plugin_release.py bump --root . --level "$LEVEL" --apply --out dist > dist/bump.json
+          cat dist/bump.json
+          RELEASED=$(python -c "import json;print(str(json.load(open('dist/bump.json'))['released']).lower())")
+          VERSION=$(python -c "import json;print(json.load(open('dist/bump.json'))['version'])")
+          echo "released=$RELEASED" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Release plan"
+            echo ""
+            echo "- current: $(python -c "import json;print(json.load(open('dist/bump.json'))['previous'])")"
+            echo "- next: $VERSION"
+            echo "- level: $(python -c "import json;print(json.load(open('dist/bump.json'))['level'])")"
+            echo "- released: $RELEASED"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Commit the version bump and tag it
+        if: steps.plan.outputs.released == 'true'
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.plan.outputs.version }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add plugin.json CHANGELOG.md
+          git commit -m "chore(release): v${VERSION} [skip release]"
+          git tag -a "v${VERSION}" -m "v${VERSION}"
+          git push origin HEAD:main
+          git push origin "v${VERSION}"
+
+      - name: Build the bundle for this version
+        if: steps.plan.outputs.released == 'true'
+        run: |
+          set -euo pipefail
+          python tools/plugin_release.py verify --root .
+          python tools/plugin_release.py build --root . --out dist
+          python tools/plugin_release.py verify --root . --bundle "$(ls dist/*.zip)"
+
+      - name: Publish the GitHub Release
+        if: steps.plan.outputs.released == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.plan.outputs.version }}"
+          gh release create "v${VERSION}" \
+            --title "v${VERSION}" \
+            --notes-file dist/notes.md \
+            --verify-tag \
+            dist/*.zip dist/*.sha256 dist/manifest.json
+          echo "Published v${VERSION}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Nothing to release
+        if: steps.plan.outputs.released != 'true'
+        run: echo "No version-affecting commits since the last tag; nothing to publish." >> "$GITHUB_STEP_SUMMARY"

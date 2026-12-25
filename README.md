@@ -181,12 +181,81 @@ patch that still needs review.
 
 ```bash
 python3 -m pytest tests -q
+python3 -m pyflakes skills/vuln-remediation/scripts tests tools
+python3 tools/plugin_release.py verify --root .
 ```
 
 The suite covers parsers, version comparison (semver, PEP 440), CVSS v3 scoring, secret masking,
 rule precision, the review queue, fix-unit grouping, remediation safety (major-jump refusal, path
-traversal, revert on failed tests, multi-advisory collapse), PR rendering, publish dry-run, and the
-full scan → merge → remediate → record → publish flow with a stubbed advisory feed.
+traversal, revert on failed tests, multi-advisory collapse), PR rendering, publish dry-run, the
+full scan → merge → remediate → record → publish flow with a stubbed advisory feed, and the release
+tooling (version decisions, changelog ordering, bundle reproducibility, layout verification).
+
+## CI/CD
+
+Three workflows. Two are deterministic, one is not, and that split is the point.
+
+```
+merge to main ──> ci.yml (gate) ──> release.yml
+                                     ├─ bump version from conventional commits
+                                     ├─ prepend CHANGELOG entry
+                                     ├─ build reproducible zip + sha256 + manifest
+                                     ├─ tag vX.Y.Z and publish a GitHub Release
+                                     └─ nothing to release? exit quietly
+
+merge to main ──┐
+weekly cron   ──┼─> plugin-refresh.yml ──> OpenHands conversation
+manual        ──┘                          └─ one PR: catalogue + rules + fixtures
+                                              └─ merged? back to release.yml
+```
+
+`ci.yml` runs on every pull request and again as the reusable gate before a release: lint, tests on
+Python 3.11–3.13, an offline scan of the fixture, a layout check, then a bundle build that is
+unzipped and re-verified so a broken package cannot ship.
+
+`release.yml` turns a merge into a release only when the conventional commits in it change the
+plugin (`feat:` → minor, `fix:`/`perf:`/`security:` → patch, `!` or `BREAKING CHANGE` → major,
+`docs:`/`ci:`/`chore:` → no release). It commits the bump with `[skip release]`, tags it, and
+attaches the bundle plus `manifest.json` with per-file hashes. Bundle builds are byte-for-byte
+reproducible: sorted paths, fixed timestamps, fixed compression level. That makes the published
+sha256 worth checking.
+
+`plugin-refresh.yml` is the part that has to react to a new model. It does not generate content
+itself — it starts one OpenHands conversation with `tools/refresh_prompt.md`, and the agent adds
+new vulnerability classes to `references/vuln-catalog.md`, optionally a high-precision rule backed
+by a new fixture, runs the four validation commands, and opens **one** draft PR labelled
+`plugin-refresh`. The guardrails live in the prompt: no invented CVEs, no rule without a fixture,
+no version bump, no second PR, and "nothing material this week" is an acceptable outcome. The
+workflow refuses to dispatch when a refresh PR is already open or was opened in the last day, and
+never runs on its own bot commits, so merges cannot loop.
+
+Merging that PR is the human gate. The `feat(knowledge):` title then produces a minor release
+through the same release path as any other change.
+
+### One-time setup
+
+| What | Where | Why |
+| --- | --- | --- |
+| `OPENHANDS_CLOUD_API_KEY` | repository secret | lets `plugin-refresh` start the agent conversation |
+| `OPENHANDS_BASE_URL` | repository variable (optional) | self-hosted or Enterprise API host |
+| `PLUGIN_REFRESH_MODEL` | repository variable (optional) | the model named in the brief and the PR title |
+| Actions bot write access to `main` | branch protection | the release commit and tag are pushed by the workflow |
+
+Without the secret, `plugin-refresh` does nothing and says so in the job summary; `ci` and
+`release` keep working. To run a refresh by hand:
+
+```bash
+python3 tools/dispatch_refresh.py --repo owner/repo --model frontier-model-2026-01 \
+    --focus "agent tooling and MCP" --dry-run   # inspect the brief first
+```
+
+Local release dry run:
+
+```bash
+python3 tools/plugin_release.py version --root .          # what a merge would produce
+python3 tools/plugin_release.py bump --root . --apply     # version + changelog
+python3 tools/plugin_release.py build --root . --out dist # zip, sha256, manifest
+```
 
 ## Known limits
 
@@ -212,6 +281,12 @@ skills/vuln-remediation/
     └── vulnlib/                         # parsers, OSV client, rules, triage, report, git
 dev.openhands/commands/remediate-vulnerabilities.md
 tests/                                   # pytest suite + vulnerable fixtures
+tools/
+├── plugin_release.py                    # version, changelog, bundle, verify
+├── dispatch_refresh.py                  # start the agent refresh conversation
+└── refresh_prompt.md                    # the brief that agent receives
+.github/workflows/{ci,release,plugin-refresh}.yml
+CHANGELOG.md
 ```
 
 ## License

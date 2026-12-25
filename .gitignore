@@ -3,3 +3,4 @@ __pycache__/
 vulnscan-out/
 *.pyc
 .venv/
+dist/

@@ -6,7 +6,9 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO_ROOT / "skills" / "vuln-remediation" / "scripts"
+TOOLS = REPO_ROOT / "tools"
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(TOOLS))
 
 
 @pytest.fixture

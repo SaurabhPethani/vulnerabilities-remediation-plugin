@@ -1,0 +1,101 @@
+name: plugin-refresh
+
+# The knowledge in this plugin ages with every model release. This workflow
+# starts one OpenHands conversation that reviews the catalogue, adds what is
+# genuinely new, validates it, and opens a single PR labelled `plugin-refresh`.
+# Reviewing that PR is the human gate; merging it triggers the release pipeline.
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Model release that triggered this refresh
+        required: false
+        default: ""
+      focus:
+        description: Extra guidance for the agent (area, class, file)
+        required: false
+        default: ""
+
+concurrency:
+  group: plugin-refresh
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  dispatch:
+    name: dispatch agent refresh
+    runs-on: ubuntu-latest
+    # Never bounce off our own bot commits, and never run twice for one merge.
+    if: >
+      github.event_name != 'push' ||
+      (github.actor != 'github-actions[bot]' &&
+       !contains(github.event.head_commit.message || '', '[skip release]') &&
+       !contains(github.event.head_commit.message || '', '[skip refresh]'))
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check OpenHands credentials
+        id: creds
+        env:
+          OPENHANDS_CLOUD_API_KEY: ${{ secrets.OPENHANDS_CLOUD_API_KEY }}
+        run: |
+          if [ -z "${OPENHANDS_CLOUD_API_KEY}" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::OPENHANDS_CLOUD_API_KEY is not configured; skipping the agent refresh."
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Skip when a refresh PR is already open or recent
+        id: dedupe
+        if: steps.creds.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          OPEN=$(gh pr list --repo "${{ github.repository }}" --label plugin-refresh \
+            --state open --json number --jq 'length')
+          RECENT=$(gh pr list --repo "${{ github.repository }}" --label plugin-refresh \
+            --state all --search 'created:>='"$(date -u -d '1 day ago' +%Y-%m-%d)" \
+            --json number --jq 'length')
+          echo "open=$OPEN recent=$RECENT"
+          if [ "$OPEN" -gt 0 ] || [ "$RECENT" -gt 0 ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Dispatch the refresh conversation
+        id: dispatch
+        if: steps.creds.outputs.enabled == 'true' && steps.dedupe.outputs.run == 'true'
+        env:
+          OPENHANDS_CLOUD_API_KEY: ${{ secrets.OPENHANDS_CLOUD_API_KEY }}
+          OPENHANDS_BASE_URL: ${{ vars.OPENHANDS_BASE_URL || 'https://app.all-hands.dev' }}
+          MODEL: ${{ github.event.inputs.model || vars.PLUGIN_REFRESH_MODEL || 'latest frontier model' }}
+          FOCUS: ${{ github.event.inputs.focus || 'general hardening and new model-capability classes' }}
+        run: |
+          python3 tools/dispatch_refresh.py \
+            --repo "${{ github.repository }}" \
+            --branch main \
+            --model "$MODEL" \
+            --focus "$FOCUS"
+
+      - name: Summarize
+        if: always()
+        run: |
+          {
+            echo "### Plugin refresh"
+            echo ""
+            echo "- credentials: ${{ steps.creds.outputs.enabled }}"
+            echo "- dispatch: ${{ steps.dedupe.outputs.run }}"
+            if [ -n "${{ steps.dispatch.outputs.conversation_url }}" ]; then
+              echo "- conversation: ${{ steps.dispatch.outputs.conversation_url }}"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

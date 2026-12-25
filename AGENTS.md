@@ -19,13 +19,31 @@ source of the guardrails.
 - `skills/vuln-remediation/scripts/vulnlib/` — models, parsers, OSV client, CVSS, versions, rules
   engine, triage, semantic queue, report rendering, gitops. Rules live in `vulnlib/rules/*.json`.
 - `tests/` — pytest suite; `tests/fixtures/vulnerable-{python,node}` are intentionally vulnerable.
+- `tools/plugin_release.py` — version decision from conventional commits, changelog, reproducible
+  bundle, layout verification. Owns `CHANGELOG.md`; never hand-edit version or changelog sections.
+- `tools/dispatch_refresh.py` + `tools/refresh_prompt.md` — start the OpenHands conversation that
+  refreshes the catalogue after a model release. The prompt is the contract with that agent.
+- `.github/workflows/ci.yml` — reusable gate (lint, tests 3.11–3.13, offline scan, package).
+- `.github/workflows/release.yml` — on merge to `main`: bump, tag, publish the bundle.
+- `.github/workflows/plugin-refresh.yml` — on merge, weekly, manual: dispatch the agent refresh.
 
 ## Commands
 
 ```bash
 python3 -m pytest tests -q
+python3 -m pyflakes skills/vuln-remediation/scripts tests tools
 python3 skills/vuln-remediation/scripts/vulnscan.py scan --root tests/fixtures/vulnerable-python --out /tmp/scan
 python3 skills/vuln-remediation/scripts/remediate.py --scan /tmp/scan/findings.json --root <copy-of-repo> --out /tmp/scan
+
+# release pipeline, locally
+python3 tools/plugin_release.py verify --root .
+python3 tools/plugin_release.py version --root .
+python3 tools/plugin_release.py bump --root . --apply --out dist
+python3 tools/plugin_release.py build --root . --out dist
+python3 tools/plugin_release.py notes --root . --version <x.y.z>
+
+# refresh brief, without spending a conversation
+python3 tools/dispatch_refresh.py --repo owner/repo --model <model> --dry-run
 ```
 
 There is no build step and no runtime dependency beyond the Python 3.11+ standard library and `git`.
@@ -59,3 +77,14 @@ There is no build step and no runtime dependency beyond the Python 3.11+ standar
 - Rendered PR bodies are asserted in `tests/test_pipeline.py`; changing section titles breaks tests
   on purpose, because reviewers depend on them.
 - The plugin targets GitHub for PR creation. Git operations are host-agnostic.
+- Bundle builds must stay reproducible: sorted paths, `date_time=(1980, 1, 1, 0, 0, 0)`, fixed
+  compress level. A test compares two builds byte for byte; do not add wall-clock data or hashes of
+  the working tree to the archive.
+- The release job pushes its own commit to `main` with `[skip release]` in the message. Both
+  `release.yml` and `plugin-refresh.yml` skip bot commits, and refresh skips when a refresh PR was
+  opened in the last day; keep those guards or merges will loop.
+- Conventional commit prefixes drive the version: `feat` → minor, `fix`/`perf`/`security` → patch,
+  `!`/`BREAKING CHANGE` → major, everything else → no release. Merge commits are ignored.
+- `dist/` is generated; it is git-ignored and must never be committed.
+- The refresh agent is told not to touch `plugin.json` version or `CHANGELOG.md`. If you change that
+  contract, update `tools/refresh_prompt.md` and `tests/test_dispatch.py` together.
