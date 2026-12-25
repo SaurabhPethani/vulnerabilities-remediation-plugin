@@ -29,6 +29,19 @@ Resolve it before running anything, for example:
 SKILL_DIR="$(dirname "$(find / -path '*/skills/vuln-remediation/SKILL.md' 2>/dev/null | head -1)")"
 ```
 
+## What this needs
+
+- **The whole folder, on disk.** The scripts import a `vulnlib` package next to them and read
+  `vulnlib/rules/patterns.json`. Materialise this skill folder before running anything; a script
+  copied out on its own will not run.
+- **Network, two hosts, only the ones you ask for.** `api.osv.dev` receives package names and
+  versions — no code, no paths (`--offline` removes that call entirely). `api.github.com` is
+  contacted only by `publish_pr.py`, to open the draft PR.
+- **A token, only for publishing.** `publish_pr.py` reads `GITHUB_TOKEN` (or `GH_TOKEN`) from the
+  environment for that one repository's branch and pull request. No scan or fix stage reads it.
+- **Writes, inside the target repository only.** The fix edits, a `vulnfix/*` branch, and scan
+  artefacts under `.vulnscan/`, which is kept out of git.
+
 ## Non-negotiable rules
 
 1. **Never merge, never push to the default branch, never force-push.** The deliverable is a draft PR.

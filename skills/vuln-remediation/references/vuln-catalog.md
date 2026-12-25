@@ -160,8 +160,9 @@ A finding is only real when you can name **the input** and **the sink**, and the
 These are the reason a model pass exists. They change fastest; treat this section as living.
 
 ### D1. Direct prompt injection
-- **Look for**: user text placed in the system/instruction channel, "ignore previous instructions"
-  handling, no separation between instructions and data, prompt templates built by concatenation.
+- **Look for**: user text placed in the system/instruction channel, code that acts on instructions
+  arriving inside fetched content, no separation between instructions and data, prompt templates
+  built by concatenation.
 - **Evidence**: the construction site and the privilege the resulting prompt has (tools, data access).
 - **Fix**: static instructions; untrusted text in a user-role message with delimiters; treat model
   output as untrusted; enforce policy outside the model.

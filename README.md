@@ -102,6 +102,13 @@ slash command:
 The `vuln-remediation` skill carries the full procedure and the guardrails; the command is a
 shortcut into it.
 
+## Marketplace package
+
+`python3 tools/build_agensi_package.py` builds the skill-only package for
+[Agensi](https://www.agensi.io) and checks it against their upload limits (100 files, 5 MB, text only,
+one `SKILL.md`). The listing copy, the permissions statement the review reads, and the pricing
+rationale live in [`docs/marketplace/agensi.md`](docs/marketplace/agensi.md).
+
 ## What the pull request looks like
 
 Every PR is a draft, labelled `needs-security-review`, and structured for a decision rather than a
