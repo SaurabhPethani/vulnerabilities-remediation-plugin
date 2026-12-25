@@ -77,6 +77,22 @@ def _satisfies(version: str, operator: str, bound: str, ecosystem: str) -> bool 
     return None
 
 
+def satisfies(declared: str, version: str, ecosystem: str = "") -> bool | None:
+    """Whether ``version`` is the copy a declaration resolves to.
+
+    A lockfile can hold several versions of one name; only the copy the manifest
+    declaration matches may be edited through that declaration. ``None`` when the
+    spec is not modelled here, so callers can decide how much to trust it.
+    """
+    spec = parse(declared)
+    if spec is None:
+        return None
+    verdicts = [_satisfies(version, operator, bound, ecosystem) for _, operator, _, bound in spec]
+    if any(v is False for v in verdicts):
+        return False
+    return None if any(v is None for v in verdicts) else True
+
+
 def raise_floor(declared: str, old: str, new: str, ecosystem: str = "") -> tuple[str | None, str]:
     """Return (constraint, "") when the floor can be raised, else (None, reason)."""
     if not _is_version(new):

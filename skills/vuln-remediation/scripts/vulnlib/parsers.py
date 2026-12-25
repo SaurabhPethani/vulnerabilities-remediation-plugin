@@ -15,8 +15,10 @@ import json
 import re
 import tomllib
 import xml.etree.ElementTree as ET
+from dataclasses import replace
 from pathlib import Path
 
+from . import constraints
 from .models import Package
 
 MAX_FILE_BYTES = 8 * 1024 * 1024
@@ -484,7 +486,19 @@ def discover(root: Path) -> tuple[list[Package], dict[str, list[str]], list[str]
     lock_names = {"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock",
                   "Pipfile.lock", "uv.lock", "Cargo.lock", "Gemfile.lock", "composer.lock", "packages.lock.json"}
     has_lock = {p.ecosystem for p in packages if Path(p.manifest).name in lock_names}
-    packages = [p for p in packages if not (p.ecosystem in has_lock and Path(p.manifest).name not in lock_names)]
+    # The lockfile pins the version; the manifest still says how the project declares
+    # it, which is what decides whether the declaration can be edited safely.
+    declared = {(p.ecosystem, p.name.lower()): p for p in packages
+                if Path(p.manifest).name not in lock_names and p.direct and p.declared}
+    kept: list[Package] = []
+    for pkg in packages:
+        if pkg.ecosystem in has_lock and Path(pkg.manifest).name not in lock_names:
+            continue
+        source = declared.get((pkg.ecosystem, pkg.name.lower()))
+        if source is not None and constraints.satisfies(source.declared, pkg.version, pkg.ecosystem) is not False:
+            pkg = replace(pkg, direct=True, declared=source.declared, declared_in=source.manifest)
+        kept.append(pkg)
+    packages = kept
 
     floor_only = sum(1 for p in packages if p.declared and FLOOR_RE.match(p.declared.strip()))
     if floor_only and not has_lock:

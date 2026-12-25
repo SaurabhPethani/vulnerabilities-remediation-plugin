@@ -2,8 +2,12 @@
 
 ## Supported manifests
 
-A lockfile is authoritative. When both a manifest and a lockfile exist for the same ecosystem, the
-manifest rows are dropped so the same package is not reported twice at two versions.
+A lockfile is authoritative for the version. When both a manifest and a lockfile exist for the same
+ecosystem, the manifest rows are dropped so the same package is not reported twice at two versions —
+but the declaration they carried is kept: a lockfile row whose version satisfies a manifest
+declaration is marked direct and remembers which manifest declared it (`declared_in`), so an exact
+pin can still be edited in `package.json`. A lockfile can hold several copies of one name; only the
+copy a declaration matches is edited through it.
 
 | Ecosystem | Files read | Notes |
 | --- | --- | --- |

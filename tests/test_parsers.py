@@ -155,3 +155,27 @@ def test_discover_skips_node_modules_and_survives_bad_file(tmp_path):
     packages, _, warnings = parsers.discover(tmp_path)
     assert packages == []
     assert any("broken/package-lock.json" in w for w in warnings)
+
+
+def test_lockfile_rows_inherit_the_declaration_that_matches_them(tmp_path):
+    """The lockfile pins the version, the manifest says how it is declared."""
+    write(tmp_path / "package.json", json.dumps({
+        "dependencies": {"postcss": "8.5.1", "next-auth": "5.0.0-beta.25"},
+    }))
+    write(tmp_path / "package-lock.json", json.dumps({
+        "lockfileVersion": 3,
+        "packages": {
+            "": {"name": "app"},
+            "node_modules/postcss": {"version": "8.4.31"},
+            "node_modules/next-auth": {"version": "5.0.0-beta.25"},
+        },
+    }))
+    found = _index(parsers.discover(tmp_path)[0])
+
+    # 8.4.31 is a different copy of postcss from the one package.json declares.
+    assert found[("npm", "postcss")].direct is True
+    assert found[("npm", "postcss")].declared is None
+
+    assert found[("npm", "next-auth")].direct is True
+    assert found[("npm", "next-auth")].declared == "5.0.0-beta.25"
+    assert found[("npm", "next-auth")].declared_in == "package.json"

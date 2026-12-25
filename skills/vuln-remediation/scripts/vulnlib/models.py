@@ -31,6 +31,7 @@ class Package:
     scope: str = "runtime"  # runtime | dev
     direct: bool = True
     declared: str | None = None  # version spec as written in the manifest
+    declared_in: str | None = None  # manifest holding that spec when a lockfile pins the version
 
 
 @dataclass
