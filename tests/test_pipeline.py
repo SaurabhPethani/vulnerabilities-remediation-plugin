@@ -353,3 +353,48 @@ def test_commit_works_with_env_identity(tmp_path, monkeypatch):
     (root / "a.txt").write_text("a\n")
 
     assert gitops.commit_all(root, "test commit")
+
+
+def test_requirements_range_is_rewritten_without_widening(tmp_path):
+    """Real manifests declare `pkg>=floor,<ceiling`; the ceiling must survive."""
+    path = tmp_path / "requirements.txt"
+    path.write_text("django>=6.1,<6.2\ngunicorn>=27,<28\n")
+
+    changed, description = remediate.edit_requirements(path, "django", "6.1", "6.1.4", ">=6.1,<6.2")
+
+    assert changed
+    assert path.read_text() == "django>=6.1.4,<6.2\ngunicorn>=27,<28\n"
+    assert "6.1.4,<6.2" in description
+
+
+def test_requirements_refuses_a_target_its_ceiling_excludes(tmp_path):
+    path = tmp_path / "requirements.txt"
+    path.write_text("django>=6.1,<6.2\n")
+
+    with pytest.raises(remediate.Refusal) as err:
+        remediate.edit_requirements(path, "django", "6.1", "6.2", ">=6.1,<6.2")
+
+    assert "<6.2" in str(err.value)
+    assert path.read_text() == "django>=6.1,<6.2\n"
+
+
+def test_refused_edit_is_reported_as_needs_human_not_failed(tmp_path):
+    (tmp_path / "requirements.txt").write_text("django>=6.1,<6.2\n")
+    plan = [{
+        "unit_id": "FU-001", "title": "Upgrade django to 6.2", "severity": "critical",
+        "strategy": "bump", "finding_ids": ["VR-0001"], "breaking_change_risk": "low",
+        "status": "skipped", "summary": "", "change": [], "verification": [], "notes": "",
+        "_target": "6.2",
+        "_edits": [{
+            "manifest": "requirements.txt", "package": "django", "ecosystem": "PyPI",
+            "installed": "6.1", "target": "6.2", "declared": ">=6.1,<6.2",
+        }],
+    }]
+
+    remediate.apply_plan(plan, tmp_path)
+
+    unit = plan[0]
+    assert unit["status"] == "needs-human"
+    assert "<6.2" in unit["notes"]
+    assert unit["verification"][0].startswith("Rewrite the constraint so it requires 6.2")
+    assert unit["change"] == []
