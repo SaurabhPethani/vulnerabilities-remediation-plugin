@@ -46,7 +46,7 @@ def suggest_title(scan: dict, remediation: dict | None = None) -> str:
     were fixed; the counts are the backlog, not the change.
     """
     findings = scan.get("findings", [])
-    units = (remediation or {}).get("units", [])
+    units = _group_lockfile_units((remediation or {}).get("units", []), _finding_index(findings))
     applied = [u for u in units if u.get("status") == "applied"]
 
     if len(applied) == 1:
@@ -80,7 +80,16 @@ def _verification_commands(scan: dict, remediation: dict | None) -> list[str]:
     return commands
 
 
-PR_BODY_LIMIT = 58_000  # GitHub rejects a pull request body over 65,536 characters; leave room for notes
+# Two limits, because they answer different questions. PR_BODY_LIMIT is GitHub's:
+# a taller body is rejected outright. REVIEW_BUDGET is the reviewer's: past roughly
+# 18k characters nobody reads it, and a body nobody reads is a body that gets
+# rubber-stamped. Degrade to fit the second, never exceed the first.
+PR_BODY_LIMIT = 58_000
+REVIEW_BUDGET = 18_000
+
+# Beyond this many advisories for one package, per-finding blocks repeat themselves. A
+# reviewer needs the count, the identifiers and the fix; the rest is in the scan report.
+ROLLUP_THRESHOLD = 6
 
 
 def _clip(text, limit: int) -> str:
@@ -88,8 +97,20 @@ def _clip(text, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def _detail_block(index: int, unit: dict, by_id: dict, *, compact: bool) -> list[str]:
-    """One unit section. ``compact`` keeps the heading and the reason, drops the depth."""
+def _advisory_rollup(unit: dict, by_id: dict, limit: int = 900) -> str:
+    """Every advisory for a unit on one line: an ID list is enough when the count is large."""
+    ids: list[str] = []
+    for finding_id in unit.get("finding_ids", []):
+        finding = by_id.get(finding_id, {})
+        ids.extend(finding.get("cve") or [finding_id])
+    text = f"**Advisories ({len(unit.get('finding_ids', []))}):** " + ", ".join(ids)
+    return _clip(text, limit)
+
+
+def _detail_block(index: int, unit: dict, by_id: dict, *, mode: str = "full") -> list[str]:
+    """One unit section. `full` shows evidence, `compact` keeps the reason, `terse` is two lines."""
+    compact = mode != "full"
+    terse = mode == "terse"
     severity = SEV_LABEL.get(unit.get("severity"), "UNRATED")
     lines = [f"### {index}. {unit.get('title', 'Finding')} — {severity}", ""]
     status = STATUS_LABEL.get(unit.get("status"), unit.get("status", ""))
@@ -106,7 +127,24 @@ def _detail_block(index: int, unit: dict, by_id: dict, *, compact: bool) -> list
             lines.append(f"- {bullet}")
         lines.append("")
 
-    per_unit = 2 if compact else 8
+    finding_ids = unit.get("finding_ids", [])
+    if terse or len(finding_ids) > ROLLUP_THRESHOLD:
+        if unit.get("change") or unit.get("notes"):
+            reason = " · ".join(unit.get("change") or []) or unit.get("notes", "")
+            lines += [f"**Change:** {_clip(reason, 300)}", ""]
+        if finding_ids:
+            lines += [_advisory_rollup(unit, by_id), ""]
+        focus = [by_id[fid].get("reviewer_focus") for fid in finding_ids
+                 if by_id.get(fid, {}).get("reviewer_focus")]
+        if focus:
+            lines += [f"**Reviewer focus:** {_clip(focus[0], 300)}", ""]
+        if terse:
+            return lines
+        if unit.get("verification"):
+            lines += ["**How to verify**", ""] + [f"- {item}" for item in unit["verification"]] + [""]
+        return lines
+
+    per_unit = 2 if compact else 4
     evidence_limit = 300 if compact else 4000
     shown = 0
     for finding_id in unit.get("finding_ids", []):
@@ -170,11 +208,55 @@ def _detail_block(index: int, unit: dict, by_id: dict, *, compact: bool) -> list
     return lines
 
 
+def _group_lockfile_units(units: list[dict], by_id: dict) -> list[dict]:
+    """Collapse lockfile units that share a manifest into the one decision they really are.
+
+    Fifteen "run pnpm update X" sections are fifteen ways of saying "regenerate the lockfile".
+    A reviewer makes that call once, so the body should ask once.
+    """
+    groups: dict[tuple[str, str], list[dict]] = {}
+    kept: list[dict] = []
+    for unit in units:
+        manifest = ""
+        if unit.get("strategy") == "lockfile" and unit.get("status") in {"needs-human", "skipped"}:
+            for finding_id in unit.get("finding_ids", []):
+                manifests = (by_id.get(finding_id, {}).get("fix") or {}).get("manifests") or []
+                if manifests:
+                    manifest = manifests[0]
+                    break
+        if manifest:
+            groups.setdefault((manifest, unit.get("status", "")), []).append(unit)
+        else:
+            kept.append(unit)
+
+    for (manifest, status), members in groups.items():
+        if len(members) == 1:
+            kept.append(members[0])
+            continue
+        findings = sum(len(member.get("finding_ids", [])) for member in members)
+        kept.append({
+            "unit_id": f"lockfile-{manifest}",
+            "title": f"Refresh {manifest}: {len(members)} packages, {findings} advisories",
+            "severity": min((m.get("severity", "low") for m in members),
+                            key=lambda sev: SEV_ORDER.index(sev) if sev in SEV_ORDER else len(SEV_ORDER)),
+            "strategy": "lockfile",
+            "status": status,
+            "finding_ids": [fid for member in members for fid in member.get("finding_ids", [])],
+            "change": [f"{_cell(member.get('title', ''))}" for member in members],
+            "summary": f"One lockfile refresh resolves {findings} advisories across "
+                       f"{len(members)} transitive packages.",
+            "notes": f"Run the repository's install command for {manifest} (for example `pnpm update`) "
+                     f"and commit the regenerated lockfile. Upgrading one package alone would leave the rest.",
+            "breaking_change_risk": "medium",
+        })
+    return kept
+
+
 def render_pr_body(scan: dict, remediation: dict | None = None, *, repo: str = "",
                    model: str = "", extra_notes: list[str] | None = None) -> str:
     findings = scan.get("findings", [])
     by_id = _finding_index(findings)
-    units = (remediation or {}).get("units", [])
+    units = _group_lockfile_units((remediation or {}).get("units", []), by_id)
     applied_ids = {fid for unit in units if unit.get("status") == "applied" for fid in unit.get("finding_ids", [])}
     counts = _counts(findings)
     scan_meta = scan.get("scan", {})
@@ -211,10 +293,21 @@ def render_pr_body(scan: dict, remediation: dict | None = None, *, repo: str = "
     not_fixed = [u for u in units if u.get("status") != "applied"]
     tail: list[str] = []
     if not_fixed:
-        tail += ["## Left for a human (deliberately)", ""]
+        tail += [
+            "## Left for a human (deliberately)",
+            "",
+            "Each one has its own section below with the reason and the runbook.",
+            "",
+            "| # | Unit | Status | Why it is not in this PR |",
+            "| ---: | --- | --- | --- |",
+        ]
+        indexes = {id(unit): i for i, unit in enumerate(units, start=1)}
         for unit in not_fixed:
-            tail.append(f"- **{_clip(unit.get('title'), 160)}** — {STATUS_LABEL.get(unit.get('status'), '')}. "
-                        f"{_clip(unit.get('notes') or unit.get('summary', ''), 300)}")
+            tail.append(
+                f"| {indexes[id(unit)]} | {_cell(unit.get('title', ''))} | "
+                f"{STATUS_LABEL.get(unit.get('status'), '')} | "
+                f"{_cell(_clip(unit.get('notes') or unit.get('summary', ''), 120))} |"
+            )
         tail.append("")
 
     unreported = [f for f in findings if f["id"] not in {i for u in units for i in u.get("finding_ids", [])}]
@@ -226,34 +319,7 @@ def render_pr_body(scan: dict, remediation: dict | None = None, *, repo: str = "
             tail.append(f"- … and {len(unreported) - 20} more in the scan report")
         tail.append("")
 
-    lines += ["", "## Findings and changes", ""]
-    notes_length = len(" ".join(extra_notes or []))
-    budget = PR_BODY_LIMIT - len("\n".join(lines)) - len("\n".join(tail)) - notes_length - 200
-
-    # Applied units earn the detail; the rest get a heading and a reason until the budget runs out.
-    order = sorted(range(len(units)), key=lambda i: (
-        units[i].get("status") != "applied",
-        SEV_ORDER.index(units[i]["severity"]) if units[i].get("severity") in SEV_ORDER else len(SEV_ORDER),
-    ))
-    omitted: list[int] = []
-    for index in order:
-        full = _detail_block(index + 1, units[index], by_id, compact=False)
-        for candidate in (full, _detail_block(index + 1, units[index], by_id, compact=True)):
-            text = "\n".join(candidate)
-            if len(text) <= budget:
-                lines += candidate
-                budget -= len(text)
-                break
-        else:
-            omitted.append(index + 1)
-    if omitted:
-        shown = ", #".join(str(i) for i in omitted[:12]) + (", …" if len(omitted) > 12 else "")
-        lines += [f"_{len(omitted)} unit section(s) did not fit in a pull request body (#{shown}); "
-                  "the full detail is in the scan report._", ""]
-
-    lines += tail
-
-    lines += [
+    footer: list[str] = [
         "## How to verify this PR",
         "",
         "```bash",
@@ -282,7 +348,47 @@ def render_pr_body(scan: dict, remediation: dict | None = None, *, repo: str = "
         "<!-- vuln-remediation-plugin: generated; human review required -->",
     ]
     if extra_notes:
-        lines += ["", "## Notes from the agent", ""] + [f"- {note}" for note in extra_notes]
+        footer += ["", "## Notes from the agent", ""] + [f"- {note}" for note in extra_notes]
+
+    lines += ["", "## Findings and changes", ""]
+    chrome = len("\n".join(lines)) + len("\n".join(tail)) + len("\n".join(footer)) + 200
+    budget = min(REVIEW_BUDGET, PR_BODY_LIMIT) - chrome
+
+    # Every unit earns at least a terse section; then spend what is left on the ones a
+    # reviewer should read closely - what this PR changed first, then by severity.
+    order = sorted(range(len(units)), key=lambda i: (
+        units[i].get("status") != "applied",
+        SEV_ORDER.index(units[i]["severity"]) if units[i].get("severity") in SEV_ORDER else len(SEV_ORDER),
+    ))
+    chosen = {index: _detail_block(index + 1, units[index], by_id, mode="terse")
+              for index in range(len(units))}
+    remaining = budget - sum(len("\n".join(block)) for block in chosen.values())
+    omitted: list[int] = []
+    for index in reversed(order):
+        if remaining >= 0:
+            break
+        remaining += len("\n".join(chosen.pop(index)))
+        omitted.append(index + 1)
+    for index in order:
+        if index not in chosen:
+            continue
+        base = len("\n".join(chosen[index]))
+        for mode in ("full", "compact"):
+            candidate = _detail_block(index + 1, units[index], by_id, mode=mode)
+            delta = len("\n".join(candidate)) - base
+            if delta <= remaining:
+                chosen[index] = candidate
+                remaining -= delta
+                break
+    for index in sorted(chosen):
+        lines += chosen[index]
+    if omitted:
+        shown = ", #".join(str(i) for i in omitted[:12]) + (", …" if len(omitted) > 12 else "")
+        lines += [f"_{len(omitted)} unit section(s) did not fit in a reviewable body (#{shown}); "
+                  "every unit is listed in the table above and the full detail is in the scan report._", ""]
+
+    lines += tail
+    lines += footer
     return "\n".join(lines).rstrip() + "\n"
 
 

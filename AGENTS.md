@@ -95,6 +95,12 @@ There is no build step and no runtime dependency beyond the Python 3.11+ standar
 - Bundle builds must stay reproducible: sorted paths, `date_time=(1980, 1, 1, 0, 0, 0)`, fixed
   compress level. A test compares two builds byte for byte; do not add wall-clock data or hashes of
   the working tree to the archive.
+- The PR body has two budgets in `vulnlib/report.py`: `PR_BODY_LIMIT` (GitHub rejects past 65,536) and
+  `REVIEW_BUDGET` (~18k, past which nobody reads it). Allocation is: terse section for every unit first,
+  then upgrade the rest by `applied` before `needs-human`, then severity. Never let a new field push the
+  body past the review budget - add it to a section, not to every section.
+- Lockfile units sharing a manifest are grouped for display only (`_group_lockfile_units`); the
+  remediation data keeps one unit per package so a human can still act on each.
 - Scan scope lives in `vulnlib/ignore.py`: `iter_files` is the single walk every scanner uses, so a
   new scanner gets `.vulnignore` for free. `ALWAYS_DIR_NAMES` cannot be re-included; `DEFAULT_DIR_NAMES`
   can, with `!`. Prose suppression is `vulnlib/spans.py`; it is a lexer, not a parser, so it must never

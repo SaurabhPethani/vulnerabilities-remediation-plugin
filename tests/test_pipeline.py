@@ -472,7 +472,7 @@ def test_major_upgrades_are_not_advertised_as_automated():
     assert triage._dependency_fix(minor, "3.25.30", adv).automated is True
 
 
-def _big_scan(units=30, per_unit=8, evidence="x" * 3000):
+def _big_scan(units=30, per_unit=8, evidence="x" * 3000, strategy="lockfile"):
     from vulnlib.models import Finding, Fix, Location
 
     findings, fix_units = [], []
@@ -485,26 +485,104 @@ def _big_scan(units=30, per_unit=8, evidence="x" * 3000):
                                     severity="high", package=f"pkg{u}", installed_version="1.0.0",
                                     evidence=evidence, impact=evidence,
                                     location=Location(file="package-lock.json"),
-                                    fix=Fix(strategy="lockfile", target_version="2.0.0",
+                                    fix=Fix(strategy=strategy, target_version="2.0.0",
                                             manifests=["package-lock.json"])))
         fix_units.append({"id": f"FIX-{u:02d}", "title": f"Upgrade pkg{u}", "severity": "high",
-                          "strategy": "lockfile", "finding_ids": ids, "status": "needs-human",
+                          "strategy": strategy, "finding_ids": ids, "status": "needs-human",
                           "summary": evidence, "automated": False})
     return {"findings": [f.to_dict() for f in findings], "fix_units": fix_units,
             "scan": {"root": "fixture"}, "semantic_review": {"tasks": []}}
 
 
-def test_pr_body_stays_inside_the_github_limit():
-    """A real scan produced a 90 KB body and GitHub refused the pull request outright."""
+def test_pr_body_stays_inside_the_review_budget():
+    """Fitting GitHub's 65k limit is not the goal; a body nobody reads is the failure.
+
+    A real scan produced 90 KB here and 59 KB on nextjs-dashboard, where one unit folded
+    forty advisories into a 13 KB section.
+    """
     from vulnlib import report
 
-    scan = _big_scan()
+    scan = _big_scan(strategy="patch")
     body = report.render_pr_body(scan, {"units": scan["fix_units"]}, repo="acme/app")
 
-    assert len(body) < 65_536, len(body)
-    assert "did not fit in a pull request body" in body
+    assert len(body) <= report.REVIEW_BUDGET, len(body)
+    assert "did not fit" in body
     assert "## Summary" in body and "## Review checklist" in body
     assert "## Scan provenance and limits" in body
+
+
+def test_a_unit_with_many_advisories_rolls_them_into_one_line():
+    from vulnlib import report
+
+    scan = _big_scan(units=1, per_unit=40, evidence="y" * 3000)
+    for finding in scan["findings"]:
+        finding["cve"] = ["CVE-2026-1111"]
+
+    body = report.render_pr_body(scan, {"units": scan["fix_units"]}, repo="acme/app")
+
+    assert body.count("<details>") <= 4
+    assert "**Advisories (40):** CVE-2026-1111" in body
+
+
+def _lockfile_scan(packages=12):
+    from vulnlib.models import Finding, Fix, Location
+
+    findings, units = [], []
+    for i in range(packages):
+        fid = f"VR-{i:04d}"
+        findings.append(Finding(id=fid, source="osv", kind="dependency", title=f"Advisory for pkg{i}",
+                                severity="high", package=f"pkg{i}", installed_version="1.0.0",
+                                evidence="transitive", location=Location(file="pnpm-lock.yaml"),
+                                fix=Fix(strategy="lockfile", target_version="2.0.0",
+                                        manifests=["pnpm-lock.yaml"])))
+        units.append({"id": f"FIX-{i}", "title": f"Update lockfile-pinned pkg{i} to 2.0.0",
+                      "severity": "high", "strategy": "lockfile", "finding_ids": [fid],
+                      "status": "needs-human", "automated": False,
+                      "summary": f"One lockfile refresh resolves 1 advisory for pkg{i}."})
+    return {"findings": [f.to_dict() for f in findings], "fix_units": units,
+            "scan": {"root": "fixture"}, "semantic_review": {"tasks": []}}
+
+
+def test_lockfile_units_for_one_manifest_become_one_decision():
+    """Fifteen "run pnpm update X" sections are fifteen ways of saying "regenerate the lockfile"."""
+    from vulnlib import report
+
+    scan = _lockfile_scan()
+    body = report.render_pr_body(scan, {"units": scan["fix_units"]}, repo="acme/app")
+
+    assert body.count("### ") == 1  # twelve packages, one section
+    assert "**Advisories (12):**" in body
+    assert "pkg7" in body and "pkg11" in body
+    assert body.count("Run the repository's install command") == 1
+    assert "Update lockfile-pinned pkg7" not in body.split("## Findings and changes")[1].split("### ")[0]
+
+
+def test_a_lone_lockfile_unit_keeps_its_own_section():
+    from vulnlib import report
+
+    scan = _lockfile_scan(packages=1)
+    body = report.render_pr_body(scan, {"units": scan["fix_units"]}, repo="acme/app")
+
+    assert "Refresh pnpm-lock.yaml" not in body
+    assert "Update lockfile-pinned pkg0" in body
+
+
+def test_the_deepest_detail_goes_to_what_this_pr_changed():
+    """Scarce space should buy depth where the reviewer has to look, not on untouched units."""
+    from vulnlib import report
+
+    scan = _big_scan(units=12, per_unit=6, evidence="z" * 600, strategy="patch")
+    scan["fix_units"][-1]["status"] = "applied"
+    scan["fix_units"][-1]["change"] = ["package.json: pkg11 1.0.0 → 2.0.0"]
+
+    body = report.render_pr_body(scan, {"units": scan["fix_units"]}, repo="acme/app")
+
+    assert len(body) <= report.REVIEW_BUDGET
+    sections = body.split("## Findings and changes", 1)[1]
+    applied = next(part for part in sections.split("### ") if "Upgrade pkg11" in part)
+    assert "**What changed**" in applied
+    untouched = next(part for part in sections.split("### ") if "Upgrade pkg0" in part)
+    assert "**What changed**" not in untouched
 
 
 def test_pr_body_keeps_full_detail_when_it_fits():
