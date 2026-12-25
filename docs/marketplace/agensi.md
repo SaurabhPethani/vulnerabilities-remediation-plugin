@@ -1,7 +1,8 @@
 # Agensi listing: Vulnerability Remediation
 
 Publishing copy for https://www.agensi.io, kept in the repository so the listing and the package move together.
-Package built from the released zip; upload limits are 100 files, 5 MB, text only (this package: 30 files, 265 KB).
+Package built from `skills/vuln-remediation` by `tools/build_agensi_package.py`, which prints the current
+file count and size; upload limits are 100 files, 5 MB, text only, one `SKILL.md`.
 
 ## Listing
 
