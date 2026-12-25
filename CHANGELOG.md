@@ -5,6 +5,22 @@ All notable changes to this plugin are documented here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries are generated
 by `tools/plugin_release.py` from conventional commits when a pull request lands on `main`.
 
+## [1.6.0] - 2026-12-25
+
+### Added
+
+- One file that runs the whole pipeline
+
+### Fixed
+
+- Drop the unused __future__ import from the bundler
+
+### Changed
+
+- Let the build tool state the package size
+
+[1.6.0]: https://github.com/SaurabhPethani/vulnerabilities-remediation-plugin/releases/tag/v1.6.0
+
 ## [1.5.1] - 2026-12-25
 
 ### Fixed
