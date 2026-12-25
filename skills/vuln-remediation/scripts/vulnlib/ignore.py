@@ -34,6 +34,12 @@ NEVER = "<always>"
 # rule text as if it were code, which is why a vendored copy of this skill flags itself.
 RULE_TABLE = "scanner rule tables"
 
+# Generated files are build output, not source. They restate code that is scanned where
+# it is written, and restating it in one place (a loader, a bundled table) trips rules
+# that are about hand-written code.
+GENERATED = "generated artefacts"
+GENERATED_SUFFIX = ".generated.py"
+
 
 def rule_tables() -> Path:
     """The `rules` directory shipped beside this module."""
@@ -61,6 +67,8 @@ class Ignores:
     def reason(self, rel: str) -> str | None:
         """Why `rel` is out of scope, or None when it is in scope."""
         parts = rel.split("/")
+        if rel.endswith(GENERATED_SUFFIX):
+            return GENERATED
         if rule_tables() == (self.root / rel).resolve().parent or \
                 rule_tables() in (self.root / rel).resolve().parents:
             return RULE_TABLE
