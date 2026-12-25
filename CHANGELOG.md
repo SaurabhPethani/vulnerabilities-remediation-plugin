@@ -5,6 +5,14 @@ All notable changes to this plugin are documented here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries are generated
 by `tools/plugin_release.py` from conventional commits when a pull request lands on `main`.
 
+## [1.1.1] - 2026-12-25
+
+### Fixed
+
+- Raise the floor of a range without widening it
+
+[1.1.1]: https://github.com/SaurabhPethani/vulnerabilities-remediation-plugin/releases/tag/v1.1.1
+
 ## [1.1.0] - 2026-12-25
 
 First public release. The plugin is usable end to end: scan a repository, triage findings into
