@@ -587,3 +587,59 @@ def test_a_package_is_split_when_one_copy_is_editable_and_another_is_pinned():
     assert direct and direct[0].automated is True
     assert locked and locked[0].automated is False
     assert direct[0].finding_ids == ["VR-0001"] and locked[0].finding_ids == ["VR-0002"]
+
+
+@pytest.mark.parametrize(
+    "manifest,body,name,ecosystem,installed,target,old_line,new_line",
+    [
+        ("go.mod", 'module smoke\n\ngo 1.20\n\nrequire github.com/gin-gonic/gin v1.6.0\n',
+         "github.com/gin-gonic/gin", "Go", "1.6.0", "1.9.1",
+         "require github.com/gin-gonic/gin v1.6.0", "require github.com/gin-gonic/gin v1.9.1"),
+        ("pom.xml", '<project><dependencies><dependency><groupId>org.apache.logging.log4j</groupId>'
+                    '<artifactId>log4j-core</artifactId><version>2.14.1</version></dependency>'
+                    '</dependencies></project>\n',
+         "org.apache.logging.log4j:log4j-core", "Maven", "2.14.1", "2.25.4",
+         "<version>2.14.1</version>", "<version>2.25.4</version>"),
+        ("smoke.csproj", '<Project><ItemGroup><PackageReference Include="Newtonsoft.Json" '
+                         'Version="12.0.1" /></ItemGroup></Project>\n',
+         "Newtonsoft.Json", "NuGet", "12.0.1", "13.0.1",
+         'Version="12.0.1"', 'Version="13.0.1"'),
+    ],
+)
+def test_a_literal_version_in_any_manifest_is_edited_in_place(
+    tmp_path, manifest, body, name, ecosystem, installed, target, old_line, new_line
+):
+    """go.mod, pom.xml and .csproj carry exact versions, so they can be edited like a package.json pin."""
+    (tmp_path / manifest).write_text(body)
+    plan = [{
+        "unit_id": "FU-001", "title": f"Upgrade {name} to {target}", "severity": "critical",
+        "strategy": "bump", "finding_ids": ["VR-0001"], "breaking_change_risk": "medium",
+        "status": "skipped", "summary": "", "change": [], "verification": [], "notes": "",
+        "_target": target,
+        "_edits": [{"manifest": manifest, "package": name, "ecosystem": ecosystem,
+                    "installed": installed, "target": target, "declared": installed}],
+    }]
+
+    remediate.apply_plan(plan, tmp_path)
+
+    unit = plan[0]
+    assert unit["status"] == "applied", unit["notes"]
+    text = (tmp_path / manifest).read_text()
+    assert old_line not in text and new_line in text
+    assert any(target in line for line in unit["change"])
+
+
+def test_go_mod_indirect_requires_are_not_editable(tmp_path):
+    """`go mod tidy` owns indirect rows; editing one by hand is undone on the next tidy."""
+    from vulnlib import parsers
+
+    (tmp_path / "go.mod").write_text(
+        "module smoke\n\nrequire (\n\tgithub.com/gin-gonic/gin v1.6.0\n"
+        "\tgolang.org/x/text v0.3.0 // indirect\n)\n"
+    )
+
+    found = {p.name: p for p in parsers.parse_go_mod(tmp_path / "go.mod", tmp_path)}
+
+    assert found["github.com/gin-gonic/gin"].declared == "1.6.0"
+    assert found["golang.org/x/text"].direct is False
+    assert found["golang.org/x/text"].declared is None
