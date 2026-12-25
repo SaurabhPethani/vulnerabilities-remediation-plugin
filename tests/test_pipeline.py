@@ -614,6 +614,7 @@ def test_a_code_comment_says_what_changed_not_what_was_planned(tmp_path):
     assert "gated the handler behind SEED_SECRET" in body
     assert "Requires a code change" not in body
     assert "**Verified by:** unverified: no test command found" in body
+    assert "\n\n**Change:**" in body  # a single newline collapses on GitHub
 
 
 def test_dependency_unit_comments_on_the_manifest_line_it_changed(tmp_path):

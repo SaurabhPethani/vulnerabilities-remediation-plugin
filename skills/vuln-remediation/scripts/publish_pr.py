@@ -95,6 +95,11 @@ def _manifest_anchor(unit: dict, added: dict[str, list[int]], root) -> tuple[str
     return None
 
 
+def _paragraphs(blocks: list[str]) -> str:
+    """Blank lines between blocks: GitHub collapses a single newline into a space."""
+    return "\n\n".join(block.strip() for block in blocks if block and block.strip())
+
+
 def _dependency_comment(unit: dict, findings: dict, name: str, target: str) -> str:
     ids = [findings[fid] for fid in unit.get("finding_ids", []) if fid in findings]
     worst = max(ids, key=lambda f: {"critical": 4, "high": 3, "medium": 2, "low": 1}.get(f.get("severity"), 0),
@@ -110,20 +115,14 @@ def _dependency_comment(unit: dict, findings: dict, name: str, target: str) -> s
         questions.insert(0, f"`{target}` is a prerelease: confirm the fix is in this prerelease line and not only in a later stable release.")
     if worst and worst.get("reviewer_focus"):
         questions.insert(0, worst["reviewer_focus"])
-    return "\n".join(
-        filter(None, [
-            headline,
-            "",
-            ids_line,
-            "",
-            f"**Change:** {unit.get('summary') or ''}".strip(),
-            "",
-            "**Reviewer questions:**",
-            *[f"- {q}" for q in questions],
-            "",
-            "_The declaration is edited here; regenerate the lockfile so the installed tree matches._",
-        ])
-    )
+    blocks = [
+        headline,
+        ids_line,
+        f"**Change:** {unit.get('summary') or ''}".strip(),
+        "**Reviewer questions:**\n" + "\n".join(f"- {q}" for q in questions),
+        "_The declaration is edited here; regenerate the lockfile so the installed tree matches._",
+    ]
+    return _paragraphs(blocks)
 
 
 def build_inline_comments(scan: dict, remediation: dict, added: dict[str, list[int]], root=None) -> list[dict]:
@@ -149,17 +148,13 @@ def build_inline_comments(scan: dict, remediation: dict, added: dict[str, list[i
             change_text = "; ".join(item.strip() for item in change if item) or unit.get("summary") or ""
             verification = unit.get("verification") or []
             verification = [verification] if isinstance(verification, str) else list(verification)
-            body = "\n".join(
-                filter(None, [
-                    f"**{finding_id} · {finding['severity'].upper()} — {finding['title']}**",
-                    "",
-                    finding.get("evidence", ""),
-                    "",
-                    f"**Change:** {report._clip(change_text, 400)}",
-                    f"**Verified by:** {report._clip('; '.join(v for v in verification if v), 200)}" if verification else "",
-                    f"**Reviewer question:** {finding.get('reviewer_focus') or 'Confirm the evidence applies here.'}",
-                ])
-            )
+            body = _paragraphs([
+                f"**{finding_id} · {finding['severity'].upper()} — {finding['title']}**",
+                finding.get("evidence", ""),
+                f"**Change:** {report._clip(change_text, 400)}",
+                f"**Verified by:** {report._clip('; '.join(v for v in verification if v), 200)}" if verification else "",
+                f"**Reviewer question:** {finding.get('reviewer_focus') or 'Confirm the evidence applies here.'}",
+            ])
             comments.append({"path": path, "line": line, "side": "RIGHT", "body": body})
             anchored = True
             break
