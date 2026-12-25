@@ -87,6 +87,10 @@ There is no build step and no runtime dependency beyond the Python 3.11+ standar
 - Any workflow step that writes a git object (`git tag -a`, `git commit`) must configure
   `user.name`/`user.email` first. Runners have no identity, and the failure (`fatal: empty ident
   name`) only appears when that step actually runs, so it survives every passing CI run.
+- `release.yml` opens the release pull request with the workflow token, which GitHub blocks unless
+  *Settings -> Actions -> General -> Workflow permissions -> Allow GitHub Actions to create and
+  approve pull requests* is enabled. The step detects that refusal and prints the fix, because the
+  error GitHub itself returns names no setting.
 - No workflow writes to `main`. `release.yml` either tags a version main already carries
   (`publish`) or opens a `release/vX.Y.Z` PR with the bump (`open-pr`); `tools/plugin_release.py
   decide` owns that choice and the workflow must never grow a `git push origin HEAD:main`.
