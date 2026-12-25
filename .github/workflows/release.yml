@@ -1,0 +1,138 @@
+name: release
+
+# Every merge to main moves the plugin forward, but this workflow never writes
+# to main. It either tags what main already carries (the version was bumped in
+# the merged PR) or opens a release PR with the bump for a human to merge.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      level:
+        description: Force a version level instead of reading the commits
+        type: choice
+        default: auto
+        options: [auto, major, minor, patch]
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  gate:
+    name: gate
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: release
+    runs-on: ubuntu-latest
+    needs: gate
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      !contains(github.event.head_commit.message || '', '[skip release]')
+    outputs:
+      mode: ${{ steps.decide.outputs.mode }}
+      version: ${{ steps.decide.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Decide what this merge needs
+        id: decide
+        run: |
+          set -euo pipefail
+          LEVEL="${{ github.event.inputs.level || 'auto' }}"
+          mkdir -p dist
+          python tools/plugin_release.py decide --root . --level "$LEVEL" | tee dist/decide.json
+          MODE=$(python -c "import json;print(json.load(open('dist/decide.json'))['mode'])")
+          VERSION=$(python -c "import json;print(json.load(open('dist/decide.json'))['version'])")
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Release plan"
+            echo ""
+            echo "| mode | version | level | last tag |"
+            echo "| --- | --- | --- | --- |"
+            echo "| $MODE | $VERSION | $(python -c "import json;print(json.load(open('dist/decide.json'))['level'])") | $(python -c "import json;print(json.load(open('dist/decide.json'))['tag'])") |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # main already carries a bumped version: tag it and publish the bundle
+      - name: Publish the tag and the release
+        if: steps.decide.outputs.mode == 'publish'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.decide.outputs.version }}"
+          python tools/plugin_release.py verify --root .
+          python tools/plugin_release.py build --root . --out dist
+          python tools/plugin_release.py verify --root . --bundle "$(ls dist/*.zip)"
+          python tools/plugin_release.py notes --root . --version "$VERSION" > dist/notes.md
+          if git rev-parse -q --verify "refs/tags/v${VERSION}" >/dev/null; then
+            echo "tag v${VERSION} already exists; leaving it alone"
+          else
+            git tag -a "v${VERSION}" -m "v${VERSION}"
+            git push origin "v${VERSION}"
+          fi
+          if gh release view "v${VERSION}" >/dev/null 2>&1; then
+            echo "release v${VERSION} already exists; uploading assets"
+            gh release upload "v${VERSION}" dist/*.zip dist/*.sha256 dist/manifest.json --clobber
+          else
+            gh release create "v${VERSION}" \
+              --title "v${VERSION}" \
+              --notes-file dist/notes.md \
+              --verify-tag \
+              dist/*.zip dist/*.sha256 dist/manifest.json
+          fi
+          echo "Published v${VERSION}" >> "$GITHUB_STEP_SUMMARY"
+
+      # main has commits that deserve a version this workflow is not allowed to write
+      - name: Open a release pull request
+        if: steps.decide.outputs.mode == 'open-pr'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.decide.outputs.version }}"
+          BRANCH="release/v${VERSION}"
+          if [ "$(gh pr list --repo "${{ github.repository }}" --head "$BRANCH" --state open --json number --jq 'length')" != "0" ]; then
+            echo "a release PR for v${VERSION} is already open; nothing to do" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python tools/plugin_release.py bump --root . --apply --out dist > dist/bump.json
+          cat dist/bump.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add plugin.json CHANGELOG.md
+          git commit -m "chore(release): v${VERSION}"
+          git push origin "$BRANCH"
+          gh label create release --color 5319E7 --description "Release pull request" --force >/dev/null 2>&1 || true
+          {
+            echo "Merging this pull request publishes v${VERSION}: the release workflow tags the merge commit"
+            echo "and attaches the verified bundle to a GitHub Release."
+            echo ""
+            cat dist/notes.md
+            echo ""
+            echo "---"
+            echo ""
+            echo "Generated by \`tools/plugin_release.py\` from the conventional commits merged since the last tag."
+          } > dist/pr-body.md
+          gh pr create --repo "${{ github.repository }}" \
+            --base main --head "$BRANCH" \
+            --title "chore(release): v${VERSION}" \
+            --body-file dist/pr-body.md \
+            --label release
+          echo "Opened release PR for v${VERSION}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Nothing to release
+        if: steps.decide.outputs.mode == 'none'
+        run: echo "No version-affecting commits since the last tag; nothing to publish." >> "$GITHUB_STEP_SUMMARY"

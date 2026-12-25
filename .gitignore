@@ -1,0 +1,6 @@
+__pycache__/
+.pytest_cache/
+vulnscan-out/
+*.pyc
+.venv/
+dist/

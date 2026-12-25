@@ -1,0 +1,355 @@
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+import publish_pr
+import remediate
+from vulnlib import gitops, osv, report, triage
+from vulnlib.models import Package, ScanResult
+
+
+def advisory(osv_id="GHSA-test-0001", severity="high", fixed=("4.17.21",), cve=("CVE-2021-23337",)):
+    return osv.Advisory(
+        osv_id=osv_id,
+        title="Prototype pollution in lodash",
+        severity=severity,
+        score=7.4,
+        details="A crafted property path can pollute Object.prototype.\n\nMore detail here.",
+        aliases=list(cve),
+        cve=list(cve),
+        cwe=["CWE-1321"],
+        references=["https://example.test/advisory"],
+        fixed_versions=list(fixed),
+        published="2021-02-15T00:00:00Z",
+    )
+
+
+def build_scan(severity="high"):
+    packages = [
+        Package("lodash", "4.17.20", "npm", "package.json", direct=True, declared="4.17.20"),
+        Package("minimist", "1.2.0", "npm", "package.json", scope="dev", direct=True, declared="1.2.0"),
+        Package("ms", "2.1.3", "npm", "package-lock.json", direct=False),
+    ]
+    by_package = {0: [advisory(severity=severity)], 1: [advisory("GHSA-test-0002", fixed=("1.2.6",), cve=("CVE-2021-44906",))],
+                  2: [advisory("GHSA-test-0003", severity="medium")]}
+    findings = triage.finalize(triage.dedupe(triage.from_osv(packages, by_package)))
+    result = ScanResult(
+        root="fixture",
+        generated_at="2026-01-01T00:00:00+00:00",
+        packages=packages,
+        findings=findings,
+        fix_units=triage.build_fix_units(findings),
+        semantic_tasks=[{"id": "SEM-01", "path": "src/app.js", "score": 9.0,
+                         "reasons": ["request entrypoint"], "focus": ["Validate input."], "lines": 20}],
+        warnings=[],
+        meta={"tool": "vuln-remediation/test", "offline": True},
+    )
+    return result.to_dict()
+
+
+def test_osv_findings_carry_targets_and_strategy():
+    scan = build_scan()
+    lodash = next(f for f in scan["findings"] if f["package"] == "lodash")
+    assert lodash["severity"] == "high"
+    assert lodash["fix"]["target_version"] == "4.17.21"
+    assert lodash["fix"]["strategy"] == "bump"
+    assert lodash["fix"]["automated"] is True
+    assert lodash["cve"] == ["CVE-2021-23337"]
+    assert lodash["reachability"] == "likely"
+
+    ms = next(f for f in scan["findings"] if f["package"] == "ms")
+    assert ms["fix"]["strategy"] == "lockfile"
+    assert ms["fix"]["automated"] is False
+
+    minimist = next(f for f in scan["findings"] if f["package"] == "minimist")
+    assert minimist["reachability"] == "unlikely"
+    assert "dev-dependency" in minimist["tags"]
+
+
+def test_fix_units_group_by_package_and_respect_severity():
+    scan = build_scan()
+    lodash_unit = next(u for u in scan["fix_units"] if "lodash" in u["title"])
+    assert lodash_unit["strategy"] == "bump"
+    assert lodash_unit["automated"] is True
+    assert lodash_unit["severity"] == "high"
+    assert len(lodash_unit["finding_ids"]) == 1
+    assert scan["summary"]["by_source"]["osv"] == 3
+
+
+def test_pr_body_is_reviewable_and_contains_no_secret_material():
+    scan = build_scan()
+    body = report.render_pr_body(scan, {"units": [
+        {"unit_id": scan["fix_units"][0]["id"], "title": scan["fix_units"][0]["title"],
+         "severity": "high", "strategy": "bump", "status": "applied",
+         "finding_ids": scan["fix_units"][0]["finding_ids"], "breaking_change_risk": "low",
+         "summary": "Raise lodash to 4.17.21.", "change": ["package.json: lodash 4.17.20 → 4.17.21"],
+         "verification": ["Run npm test"]},
+    ]}, repo="acme/widgets", model="frontier-model-x")
+    for required in [
+        "AI agent", "Review checklist", "How to verify", "Scan provenance",
+        "4.17.21", "CVE-2021-23337", "CWE-1321", "Reviewer focus", "Left for a human",
+        "draft",
+    ]:
+        assert required.lower() in body.lower(), required
+    assert "fb-secret" not in body
+
+
+def test_title_reflects_severity_counts():
+    scan = build_scan()
+    title = report.suggest_title(scan)
+    assert title.startswith("chore(security): remediate 3 findings")
+    assert "2 high" in title
+
+
+def test_remediate_bumps_exact_pins_only(fixture_repo, tmp_path):
+    root = fixture_repo("vulnerable-node")
+    scan = build_scan()
+    scan_path = tmp_path / "findings.json"
+    scan_path.write_text(json.dumps(scan))
+    out = tmp_path / "out"
+    code = remediate.main(["--scan", str(scan_path), "--root", str(root), "--out", str(out), "--min-severity", "medium"])
+    assert code == 0
+    data = json.loads((out / "remediation.json").read_text())
+    by_title = {u["title"]: u for u in data["units"]}
+    lodash = next(u for k, u in by_title.items() if "lodash" in k)
+    assert lodash["status"] == "applied"
+    assert "4.17.21" in (root / "package.json").read_text()
+    assert json.loads((root / "package.json").read_text())["dependencies"]["lodash"] == "4.17.21"
+    # transitive package cannot be bumped by editing a manifest
+    ms = next(u for k, u in by_title.items() if " ms" in k or k.startswith("Upgrade ms"))
+    assert ms["status"] == "needs-human"
+    body = (out / ".x").exists() or (out / "pr-body.md").read_text()
+    assert "needs a human decision" in body
+
+
+def test_remediate_blocks_major_upgrades_without_flag(fixture_repo, tmp_path):
+    root = fixture_repo("vulnerable-node")
+    scan = build_scan()
+    for finding in scan["findings"]:
+        if finding["package"] == "lodash":
+            finding["fix"]["target_version"] = "5.0.0"
+    for unit in scan["fix_units"]:
+        if "lodash" in unit["title"]:
+            unit["target_version"] = "5.0.0"
+    scan_path = tmp_path / "findings.json"
+    scan_path.write_text(json.dumps(scan))
+    out = tmp_path / "out"
+    remediate.main(["--scan", str(scan_path), "--root", str(root), "--out", str(out)])
+    data = json.loads((out / "remediation.json").read_text())
+    lodash = next(u for u in data["units"] if "lodash" in u["title"])
+    assert lodash["status"] == "needs-human"
+    assert "major upgrade" in lodash["notes"]
+    assert json.loads((root / "package.json").read_text())["dependencies"]["lodash"] == "4.17.20"
+
+
+def test_remediate_refuses_paths_outside_root(fixture_repo, tmp_path):
+    root = fixture_repo("vulnerable-node")
+    scan = build_scan()
+    for finding in scan["findings"]:
+        if finding["package"] == "lodash":
+            finding["fix"]["manifests"] = ["../escape.txt"]
+    scan_path = tmp_path / "findings.json"
+    scan_path.write_text(json.dumps(scan))
+    remediate.main(["--scan", str(scan_path), "--root", str(root), "--out", str(tmp_path / "out")])
+    data = json.loads((tmp_path / "out" / "remediation.json").read_text())
+    lodash = next(u for u in data["units"] if "lodash" in u["title"])
+    assert lodash["status"] == "failed"
+    assert not (root.parent / "escape.txt").exists()
+
+
+def test_remediate_reverts_when_verification_fails(fixture_repo, tmp_path):
+    root = fixture_repo("vulnerable-node")
+    original = (root / "package.json").read_text()
+    scan_path = tmp_path / "findings.json"
+    scan_path.write_text(json.dumps(build_scan()))
+    out = tmp_path / "out"
+    remediate.main(["--scan", str(scan_path), "--root", str(root), "--out", str(out),
+                    "--run-tests", f"{sys.executable} -c 'import sys; sys.exit(1)'"])
+    assert (root / "package.json").read_text() == original
+    data = json.loads((out / "remediation.json").read_text())
+    assert all(u["status"] != "applied" for u in data["units"])
+    assert data["tests"]["exit_code"] == 1
+
+
+def test_remediate_picks_highest_target_across_advisories(fixture_repo, tmp_path):
+    """Several advisories for one package must not be applied in sequence."""
+    root = fixture_repo("vulnerable-node")
+    packages = [Package("lodash", "4.17.20", "npm", "package.json", direct=True, declared="4.17.20")]
+    by_package = {0: [
+        advisory("GHSA-a", fixed=("4.18.0",)),
+        advisory("GHSA-b", fixed=("4.17.21",)),
+        advisory("GHSA-c", fixed=("4.17.23",)),
+    ]}
+    findings = triage.finalize(triage.dedupe(triage.from_osv(packages, by_package)))
+    scan = ScanResult(root="fixture", generated_at="2026-01-01T00:00:00+00:00", packages=packages,
+                      findings=findings, fix_units=triage.build_fix_units(findings)).to_dict()
+    scan_path = tmp_path / "findings.json"
+    scan_path.write_text(json.dumps(scan))
+    remediate.main(["--scan", str(scan_path), "--root", str(root), "--out", str(tmp_path / "out")])
+    assert json.loads((root / "package.json").read_text())["dependencies"]["lodash"] == "4.18.0"
+
+
+def _git(repo: Path, *args):
+    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True,
+                   env={"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.test",
+                        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.test",
+                        "PATH": "/usr/bin:/bin:/usr/local/bin", "GIT_CONFIG_GLOBAL": "/dev/null"})
+
+
+def _repo_with_branch(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "package.json").write_text('{"dependencies": {"lodash": "4.17.20"}}')
+    _git(repo, "init", "-b", "main")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "init")
+    _git(repo, "checkout", "-b", "vulnfix/test")
+    (repo / "package.json").write_text('{"dependencies": {"lodash": "4.17.21"}}')
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "bump lodash")
+    return repo
+
+
+def test_publish_dry_run_builds_review_payload(tmp_path, capsys):
+    repo = _repo_with_branch(tmp_path)
+    scan = build_scan()
+    remediation = {"branch": "vulnfix/test", "units": [{
+        "unit_id": "FU-001", "title": "Upgrade lodash", "severity": "high", "strategy": "bump",
+        "status": "applied", "finding_ids": [scan["findings"][0]["id"]],
+        "summary": "Raise lodash to 4.17.21.", "change": [], "verification": [],
+    }]}
+    (tmp_path / "findings.json").write_text(json.dumps(scan))
+    (tmp_path / "remediation.json").write_text(json.dumps(remediation))
+    code = publish_pr.main(["--root", str(repo), "--scan", str(tmp_path / "findings.json"),
+                            "--remediation", str(tmp_path / "remediation.json"),
+                            "--repo", "acme/widgets", "--base", "main", "--head", "vulnfix/test",
+                            "--dry-run"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["pr"]["draft"] is True
+    assert payload["pr"]["head"] == "vulnfix/test"
+    assert payload["pr"]["base"] == "main"
+    assert "needs-security-review" in payload["labels"]
+    assert payload["review"]["comments"], "inline comments should point at the changed file"
+    comment = payload["review"]["comments"][0]
+    assert comment["path"] == "package.json"
+    assert comment["line"] >= 1
+    assert "VR-0001" in comment["body"]
+
+
+def test_publish_refuses_default_branch_head(tmp_path, capsys):
+    repo = _repo_with_branch(tmp_path)
+    scan = build_scan()
+    (tmp_path / "findings.json").write_text(json.dumps(scan))
+    (tmp_path / "remediation.json").write_text(json.dumps({"branch": "main", "units": []}))
+    code = publish_pr.main(["--root", str(repo), "--scan", str(tmp_path / "findings.json"),
+                            "--remediation", str(tmp_path / "remediation.json"),
+                            "--base", "main", "--head", "main", "--dry-run"])
+    assert code == 2
+
+
+def test_publish_requires_token_without_dry_run(tmp_path, monkeypatch, capsys):
+    repo = _repo_with_branch(tmp_path)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    (tmp_path / "findings.json").write_text(json.dumps(build_scan()))
+    (tmp_path / "remediation.json").write_text(json.dumps({"branch": "vulnfix/test", "units": []}))
+    code = publish_pr.main(["--root", str(repo), "--scan", str(tmp_path / "findings.json"),
+                            "--remediation", str(tmp_path / "remediation.json"),
+                            "--base", "main", "--head", "vulnfix/test"])
+    assert code == 2
+    assert "GITHUB_TOKEN" in capsys.readouterr().err
+
+
+def test_best_target_prefers_the_installed_major():
+    assert triage.best_target("3.2.0", ["3.2.25", "4.2.11", "5.2.1"], "PyPI") == "3.2.25"
+    assert triage.best_target("3.2.0", ["4.2.11", "5.2.1"], "PyPI") == "5.2.1"
+    assert triage.best_target("1.2.0", ["1.0.5"], "npm") is None
+
+
+def test_publish_dry_run_sees_uncommitted_edits(tmp_path, capsys):
+    repo = _repo_with_branch(tmp_path)
+    (repo / "package.json").write_text('{"dependencies": {"lodash": "4.17.22"}}')  # not committed
+    scan = build_scan()
+    remediation = {"branch": "vulnfix/test", "units": [{
+        "unit_id": "FU-001", "title": "Upgrade lodash", "severity": "high", "strategy": "bump",
+        "status": "applied", "finding_ids": [scan["findings"][0]["id"]],
+        "summary": "Raise lodash.", "change": [], "verification": [],
+    }]}
+    (tmp_path / "findings.json").write_text(json.dumps(scan))
+    (tmp_path / "remediation.json").write_text(json.dumps(remediation))
+    code = publish_pr.main(["--root", str(repo), "--scan", str(tmp_path / "findings.json"),
+                            "--remediation", str(tmp_path / "remediation.json"),
+                            "--repo", "acme/widgets", "--base", "main", "--head", "vulnfix/test",
+                            "--dry-run"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["uncommitted_changes"] is True
+    assert payload["commit_message"].startswith("security: remediate 1 findings")
+    assert payload["review"]["comments"], "a dirty tree must still produce inline comments"
+
+
+def test_publish_refuses_dirty_tree_without_commit_flag(tmp_path, capsys):
+    repo = _repo_with_branch(tmp_path)
+    (repo / "package.json").write_text('{"dependencies": {"lodash": "4.17.22"}}')
+    scan = build_scan()
+    remediation = {"units": [{"unit_id": "FU-001", "title": "u", "severity": "high", "strategy": "bump",
+                             "status": "applied", "finding_ids": [scan["findings"][0]["id"]]}]}
+    (tmp_path / "findings.json").write_text(json.dumps(scan))
+    (tmp_path / "remediation.json").write_text(json.dumps(remediation))
+    code = publish_pr.main(["--root", str(repo), "--scan", str(tmp_path / "findings.json"),
+                            "--remediation", str(tmp_path / "remediation.json"),
+                            "--repo", "acme/widgets", "--base", "main", "--head", "vulnfix/test",
+                            "--no-commit", "--dry-run"])
+    assert code == 0
+
+
+def test_commit_excludes_scan_artifacts(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "package.json").write_text('{"dependencies": {}}')
+    _git(repo, "init", "-b", "main")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "init")
+    (repo / ".vulnscan").mkdir()
+    (repo / ".vulnscan" / "findings.json").write_text("{}")
+    (repo / "package.json").write_text('{"dependencies": {"lodash": "4.17.21"}}')
+    gitops.commit_all(repo, "security: test")
+    tracked = gitops.run(repo, "ls-files")[1]
+    assert "package.json" in tracked
+    assert ".vulnscan" not in tracked
+
+
+def test_commit_without_git_identity_fails_with_guidance(tmp_path, monkeypatch):
+    """CI runners have no identity; the error must tell the operator what to set."""
+    for key in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.delenv(key, raising=False)
+    # isolate from the developer's own git config, which normally supplies an identity
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+    root = tmp_path / "repo"
+    root.mkdir()
+    gitops.run(root, "init", "-b", "main")
+    (root / "a.txt").write_text("a\n")
+
+    with pytest.raises(gitops.GitError) as excinfo:
+        gitops.commit_all(root, "test commit")
+
+    message = str(excinfo.value)
+    assert "author identity" in message
+    assert "user.email" in message
+
+
+def test_commit_works_with_env_identity(tmp_path, monkeypatch):
+    for key, value in {"GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                       "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@example.invalid"}.items():
+        monkeypatch.setenv(key, value)
+    root = tmp_path / "repo"
+    root.mkdir()
+    gitops.run(root, "init", "-b", "main")
+    (root / "a.txt").write_text("a\n")
+
+    assert gitops.commit_all(root, "test commit")

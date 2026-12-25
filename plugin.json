@@ -1,0 +1,23 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "vulnerabilities-remediation",
+  "version": "1.1.0",
+  "description": "Scan any repository on demand, reason about vulnerability classes that have no advisory feed yet, apply the smallest safe fix, and open a draft pull request written for the engineer who has to review it.",
+  "author": {
+    "name": "Saurabh Pethani"
+  },
+  "homepage": "https://github.com/SaurabhPethani/vulnerabilities-remediation-plugin",
+  "repository": "https://github.com/SaurabhPethani/vulnerabilities-remediation-plugin",
+  "license": "Apache-2.0",
+  "keywords": [
+    "security",
+    "vulnerability",
+    "cve",
+    "remediation",
+    "sbom",
+    "osv",
+    "supply-chain",
+    "prompt-injection",
+    "pull-request"
+  ]
+}
