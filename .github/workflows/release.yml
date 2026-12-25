@@ -45,6 +45,13 @@ jobs:
         with:
           python-version: "3.12"
 
+      # `git tag -a` needs an identity. Runners have none, and without this the
+      # publish step dies with "empty ident name ... not allowed" (run 51807000311).
+      - name: Configure git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
       - name: Decide what this merge needs
         id: decide
         run: |
@@ -109,8 +116,6 @@ jobs:
           fi
           python tools/plugin_release.py bump --root . --apply --out dist > dist/bump.json
           cat dist/bump.json
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$BRANCH"
           git add plugin.json CHANGELOG.md
           git commit -m "chore(release): v${VERSION}"

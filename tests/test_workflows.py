@@ -62,6 +62,14 @@ def test_release_workflow_has_three_modes():
     assert "steps.decide.outputs.mode == 'none'" in text
 
 
+def test_release_configures_a_git_identity_before_tagging():
+    """`git tag -a` fails on a runner without user.name/user.email; it did once."""
+    text = (WORKFLOWS / "release.yml").read_text()
+    assert 'git config user.name "github-actions[bot]"' in text
+    assert 'git config user.email "41898282+github-actions[bot]@users.noreply.github.com"' in text
+    assert text.index("git config user.name") < text.index('git tag -a "v${VERSION}"')
+
+
 def test_release_publishes_tags_and_assets():
     text = (WORKFLOWS / "release.yml").read_text()
     assert "[skip release]" in text
