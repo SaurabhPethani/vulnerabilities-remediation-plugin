@@ -122,6 +122,12 @@ def test_both_release_paths_use_the_same_publish_script():
     assert text.count("bash tools/release_publish.sh") == 2
 
 
+def test_the_direct_bump_reads_the_json_the_tool_prints():
+    """`bump` prints its result instead of writing it; `cat dist/bump.json` failed without a redirect."""
+    text = (WORKFLOWS / "release.yml").read_text()
+    assert "bump --root . --apply --out dist > dist/bump.json" in text
+
+
 def test_release_bumps_main_and_publishes_without_a_pull_request():
     """A workflow token cannot open pull requests by default, so the default path writes the bump itself."""
     text = (WORKFLOWS / "release.yml").read_text()
