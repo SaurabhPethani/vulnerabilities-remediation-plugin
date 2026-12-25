@@ -179,3 +179,28 @@ def test_lockfile_rows_inherit_the_declaration_that_matches_them(tmp_path):
     assert found[("npm", "next-auth")].direct is True
     assert found[("npm", "next-auth")].declared == "5.0.0-beta.25"
     assert found[("npm", "next-auth")].declared_in == "package.json"
+
+
+def test_stale_lockfile_is_reported_because_the_scan_describes_the_wrong_version(tmp_path):
+    """package.json declaring ^6 while the lockfile holds 5.x means the next install differs."""
+    (tmp_path / "package.json").write_text(json.dumps({"dependencies": {"next-auth": "^6.0.0"}}))
+    (tmp_path / "package-lock.json").write_text(json.dumps({
+        "lockfileVersion": 3,
+        "packages": {
+            "": {"dependencies": {"next-auth": "^6.0.0"}},
+            "node_modules/next-auth": {"version": "5.0.0-beta.25"},
+        },
+    }))
+
+    packages, _, warnings = parsers.discover(tmp_path)
+
+    assert len(packages) == 1 and packages[0].version == "5.0.0-beta.25"
+    stale = [w for w in warnings if "match no lockfile entry" in w]
+    assert stale, warnings
+    assert "next-auth ^6.0.0" in stale[0]
+    assert "run the package manager and rescan" in stale[0]
+
+
+def test_matching_declaration_is_not_reported_as_stale(fixture_repo):
+    _, _, warnings = parsers.discover(fixture_repo("vulnerable-node"))
+    assert not [w for w in warnings if "match no lockfile entry" in w], warnings

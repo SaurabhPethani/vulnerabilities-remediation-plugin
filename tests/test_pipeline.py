@@ -515,3 +515,41 @@ def test_pr_body_keeps_full_detail_when_it_fits():
 
     assert "did not fit" not in body
     assert body.count("<details>") == 4
+
+
+def test_dependency_unit_comments_on_the_manifest_line_it_changed(tmp_path):
+    """The first real PR carried 0 inline comments: dependency findings have no file to anchor on."""
+    (tmp_path / "package.json").write_text(json.dumps({
+        "dependencies": {"next-auth": "5.0.0-beta.32", "react": "latest"},
+    }, indent=2))
+    scan = {"findings": [
+        {"id": "VR-0001", "severity": "high", "title": "Session token is not rotated",
+         "location": {}, "reviewer_focus": "Check that the beta line still honours the session callback."},
+        {"id": "VR-0002", "severity": "medium", "title": "Cookie parsing issue", "location": {}},
+    ]}
+    unit = {"id": "FIX-01", "status": "applied", "target_version": "5.0.0-beta.32",
+            "summary": "package.json: next-auth 5.0.0-beta.25 → 5.0.0-beta.32",
+            "change": ["package.json: next-auth 5.0.0-beta.25 → 5.0.0-beta.32"],
+            "finding_ids": ["VR-0001", "VR-0002"]}
+
+    comments = publish_pr.build_inline_comments(scan, {"units": [unit]}, {"package.json": [2, 3]}, tmp_path)
+
+    assert len(comments) == 1
+    comment = comments[0]
+    # line 2 is the "dependencies" brace; the comment belongs on the pin itself
+    assert (comment["path"], comment["line"], comment["side"]) == ("package.json", 3, "RIGHT")
+    assert "next-auth → 5.0.0-beta.32" in comment["body"]
+    assert "closes 2 advisories" in comment["body"]
+    assert "HIGH — Session token is not rotated" in comment["body"]
+    assert "`VR-0001`, `VR-0002`" in comment["body"]
+    assert "prerelease" in comment["body"]
+    assert "regenerate the lockfile" in comment["body"]
+
+
+def test_dependency_comment_is_skipped_when_the_line_is_not_in_the_diff(tmp_path):
+    (tmp_path / "package.json").write_text('{"dependencies": {"react": "latest"}}')
+    scan = {"findings": [{"id": "VR-0001", "severity": "high", "title": "t", "location": {}}]}
+    unit = {"id": "FIX-01", "status": "applied", "target_version": "19.0.0",
+            "change": ["package.json: next-auth 5.0.0-beta.25 → 19.0.0"], "finding_ids": ["VR-0001"]}
+
+    assert publish_pr.build_inline_comments(scan, {"units": [unit]}, {"package.json": [1]}, tmp_path) == []

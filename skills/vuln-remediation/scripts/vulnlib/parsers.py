@@ -491,14 +491,28 @@ def discover(root: Path) -> tuple[list[Package], dict[str, list[str]], list[str]
     declared = {(p.ecosystem, p.name.lower()): p for p in packages
                 if Path(p.manifest).name not in lock_names and p.direct and p.declared}
     kept: list[Package] = []
+    attached: set[tuple[str, str]] = set()
     for pkg in packages:
         if pkg.ecosystem in has_lock and Path(pkg.manifest).name not in lock_names:
             continue
-        source = declared.get((pkg.ecosystem, pkg.name.lower()))
+        key = (pkg.ecosystem, pkg.name.lower())
+        source = declared.get(key)
         if source is not None and constraints.satisfies(source.declared, pkg.version, pkg.ecosystem) is not False:
             pkg = replace(pkg, direct=True, declared=source.declared, declared_in=source.manifest)
+            attached.add(key)
         kept.append(pkg)
     packages = kept
+
+    # A declaration no lockfile entry satisfies means the lockfile is stale: the scan
+    # describes what is committed, not what the next install would produce.
+    stale = [source for key, source in sorted(declared.items()) if key not in attached]
+    if stale:
+        listed = ", ".join(f"{p.name} {p.declared}" for p in stale[:5])
+        more = f" and {len(stale) - 5} more" if len(stale) > 5 else ""
+        warnings.append(
+            f"{len(stale)} declaration(s) match no lockfile entry ({listed}{more}); run the package "
+            "manager and rescan, or the scan describes a version that will not be installed"
+        )
 
     floor_only = sum(1 for p in packages if p.declared and FLOOR_RE.match(p.declared.strip()))
     if floor_only and not has_lock:
