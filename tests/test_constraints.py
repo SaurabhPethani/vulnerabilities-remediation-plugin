@@ -78,3 +78,20 @@ def test_garbage_target_is_never_written(monkeypatch):
         updated, reason = constraints.raise_floor(">=6.1,<6.2", "6.1", bad, "PyPI")
         assert updated is None, bad
         assert "not a version" in reason
+
+
+@pytest.mark.parametrize(
+    "declared,version,expected",
+    [
+        ("8.5.1", "8.5.1", True),
+        ("8.5.1", "8.4.31", False),
+        ("^3.25.17", "3.25.17", True),
+        ("^3.25.17", "3.24.0", False),
+        (">=6.1,<6.2", "6.1.4", True),
+        (">=6.1,<6.2", "6.2.0", False),
+        ("latest", "15.5.0", None),
+    ],
+)
+def test_satisfies_identifies_the_copy_a_declaration_describes(declared, version, expected):
+    """A lockfile can hold several copies; only the declared one may be edited."""
+    assert constraints.satisfies(declared, version, "npm") is expected

@@ -8,6 +8,7 @@ an engineer should look at first and which findings can be fixed together.
 from __future__ import annotations
 
 from collections import defaultdict
+from pathlib import Path
 
 from . import osv
 from .models import Finding, Fix, FixUnit, Location, Package, SEVERITY_RANK, severity_max
@@ -27,6 +28,16 @@ LOCKFILE_BY_ECOSYSTEM = {
     "Packagist": "composer.lock",
     "Maven": "pom.xml",
     "NuGet": "packages.lock.json",
+}
+# How to rewrite a declaration, per package manager.
+ADD_HINTS = {
+    "pnpm-lock.yaml": "pnpm add {name}@{version}",
+    "yarn.lock": "yarn add {name}@{version}",
+}
+# How to refresh the resolved tree, per lockfile, when the declaration is not ours to edit.
+UPDATE_HINTS = {
+    "pnpm-lock.yaml": "pnpm update {name}",
+    "yarn.lock": "yarn up {name}",
 }
 UPDATE_HINT = {
     "npm": "npm install {name}@{version}",
@@ -122,28 +133,33 @@ def _dependency_fix(package: Package, target: str | None, advisory: osv.Advisory
             automated=False,
         )
     kind = bump_kind(package.version, target, package.ecosystem)
-    hint = UPDATE_HINT.get(package.ecosystem, "update {name} to {version}").format(
-        name=package.name, version=target
-    )
+    lockfile = Path(package.manifest).name or LOCKFILE_BY_ECOSYSTEM.get(package.ecosystem, "the lockfile")
+    fallback = UPDATE_HINT.get(package.ecosystem, "update {name} to {version}")
+    add_hint = (ADD_HINTS.get(lockfile) or fallback).format(name=package.name, version=target)
+    update_hint = (UPDATE_HINTS.get(lockfile) or fallback).format(name=package.name, version=target)
     editable = package.direct and package.declared is not None
     if editable:
         return Fix(
             strategy="bump",
             target_version=target,
-            manifests=[package.manifest],
-            summary=f"Raise {package.name} from {package.version} to {target} ({kind} upgrade). `{hint}`",
+            manifests=[package.declared_in or package.manifest],
+            summary=f"Raise {package.name} from {package.version} to {target} ({kind} upgrade). `{add_hint}`",
             breaking_change_risk={"major": "high", "minor": "medium"}.get(kind, "low"),
-            automated=True,
+            automated=kind != "major",
         )
-    lockfile = LOCKFILE_BY_ECOSYSTEM.get(package.ecosystem, "the lockfile")
+    if not package.direct:
+        reason = "transitive"
+    elif package.declared is None:
+        reason = "direct, but the lockfile pins a version this manifest does not declare; refresh the lockfile"
+    else:
+        reason = "declared range, not an exact pin we can edit safely"
     return Fix(
         strategy="lockfile",
         target_version=target,
         manifests=[lockfile],
         summary=(
-            f"{package.name} is pinned by {lockfile}"
-            + (" (transitive)" if not package.direct else " (declared range, not an exact pin we can edit safely)")
-            + f". Run `{hint}` and commit the regenerated lockfile; the parent constraint may block it."
+            f"{package.name} is pinned by {lockfile} ({reason})"
+            + f". Run `{update_hint}` and commit the regenerated lockfile; the parent constraint may block it."
         ),
         breaking_change_risk={"major": "high", "minor": "medium"}.get(kind, "low"),
         automated=False,

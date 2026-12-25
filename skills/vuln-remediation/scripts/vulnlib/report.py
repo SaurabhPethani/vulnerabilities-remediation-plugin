@@ -40,17 +40,23 @@ def _finding_index(findings: list[dict]) -> dict[str, dict]:
 
 
 def suggest_title(scan: dict, remediation: dict | None = None) -> str:
+    """Name what the pull request does, not what the scan found.
+
+    "remediate 5 of 124 findings (8 critical, 68 high)" reads as if eight criticals
+    were fixed; the counts are the backlog, not the change.
+    """
     findings = scan.get("findings", [])
+    units = (remediation or {}).get("units", [])
+    applied = [u for u in units if u.get("status") == "applied"]
+
+    if len(applied) == 1:
+        return f"fix(security): {_clip(applied[0].get('title') or 'remediate one finding', 90)}"
+    if applied:
+        first = _clip(applied[0].get("title") or "fixes", 60)
+        return f"fix(security): {first} and {len(applied) - 1} more"
     counts = _counts(findings)
-    applied_ids = {
-        fid for unit in (remediation or {}).get("units", []) if unit.get("status") == "applied"
-        for fid in unit.get("finding_ids", [])
-    }
-    fixed = len(applied_ids)
     scope = ", ".join(f"{counts[s]} {s}" for s in ("critical", "high", "medium") if counts[s]) or "hardening"
-    prefix = "fix(security)" if fixed else "chore(security)"
-    subject = f"{fixed} of {len(findings)} findings" if 0 < fixed < len(findings) else f"{len(findings)} findings"
-    return f"{prefix}: remediate {subject} ({scope})"
+    return f"chore(security): {len(findings)} findings need review ({scope})"
 
 
 def _verification_commands(scan: dict, remediation: dict | None) -> list[str]:
@@ -72,6 +78,96 @@ def _verification_commands(scan: dict, remediation: dict | None) -> list[str]:
         "python3 <plugin-root>/skills/vuln-remediation/scripts/vulnscan.py scan --root . --offline --fail-on high"
     )
     return commands
+
+
+PR_BODY_LIMIT = 58_000  # GitHub rejects a pull request body over 65,536 characters; leave room for notes
+
+
+def _clip(text, limit: int) -> str:
+    text = str(text or "")
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _detail_block(index: int, unit: dict, by_id: dict, *, compact: bool) -> list[str]:
+    """One unit section. ``compact`` keeps the heading and the reason, drops the depth."""
+    severity = SEV_LABEL.get(unit.get("severity"), "UNRATED")
+    lines = [f"### {index}. {unit.get('title', 'Finding')} — {severity}", ""]
+    status = STATUS_LABEL.get(unit.get("status"), unit.get("status", ""))
+    lines.append(f"**Status:** {status}" + (f" · **Risk of change:** {unit['breaking_change_risk']}"
+                                             if unit.get("breaking_change_risk") else ""))
+    lines.append("")
+    if unit.get("summary"):
+        lines.append(_clip(unit["summary"], 400 if compact else 2000))
+        lines.append("")
+    if unit.get("change") and not compact:
+        lines.append("**What changed**")
+        lines.append("")
+        for bullet in unit["change"]:
+            lines.append(f"- {bullet}")
+        lines.append("")
+
+    per_unit = 2 if compact else 8
+    evidence_limit = 300 if compact else 4000
+    shown = 0
+    for finding_id in unit.get("finding_ids", []):
+        finding = by_id.get(finding_id)
+        if not finding:
+            continue
+        shown += 1
+        if shown > per_unit:
+            break
+        lines.append(f"<details><summary>{finding_id} · {_cell(finding['title'])}</summary>")
+        lines.append("")
+        if finding.get("cve") or finding.get("cwe"):
+            ids = ", ".join(finding.get("cve") or []) + (" · " if finding.get("cve") and finding.get("cwe") else "") \
+                + ", ".join(finding.get("cwe") or [])
+            lines.append(f"**Identifiers:** {ids}")
+            lines.append("")
+        location = finding.get("location") or {}
+        if location.get("file"):
+            lines.append(f"**Location:** `{location['file']}`" + (f":{location['line']}" if location.get("line") else ""))
+            lines.append("")
+        if finding.get("installed_version"):
+            lines.append(
+                f"**Package:** `{finding.get('package')}` {finding.get('installed_version')} "
+                f"→ `{finding.get('fix', {}).get('target_version') or 'no fixed release'}`"
+            )
+            lines.append("")
+        if finding.get("evidence"):
+            lines.append(f"**Evidence:** {_clip(finding['evidence'], evidence_limit)}")
+            lines.append("")
+        if location.get("snippet") and not compact:
+            lines.append("```")
+            lines.append(location["snippet"])
+            lines.append("```")
+            lines.append("")
+        if finding.get("impact"):
+            lines.append(f"**Why it matters:** {_clip(finding['impact'], 300 if compact else 2000)}")
+            lines.append("")
+        if finding.get("references"):
+            lines.append("**References:** " + " · ".join(finding["references"][: 2 if compact else 4]))
+            lines.append("")
+        lines.append("</details>")
+        lines.append("")
+    remaining = len(unit.get("finding_ids", [])) - shown
+    if remaining > 0:
+        lines.append(f"_{remaining} more advisor{'ies' if remaining != 1 else 'y'} for this package are listed in the scan report._")
+        lines.append("")
+
+    if unit.get("verification") and not compact:
+        lines.append("**How to verify**")
+        lines.append("")
+        for item in unit["verification"]:
+            lines.append(f"- {item}")
+        lines.append("")
+    focus = [by_id[fid].get("reviewer_focus") for fid in unit.get("finding_ids", []) if by_id.get(fid, {}).get("reviewer_focus")]
+    if focus:
+        lines.append(f"**Reviewer focus:** {_clip(focus[0], 400 if compact else 2000)}")
+        lines.append("")
+    if unit.get("notes"):
+        lines.append(f"> {_clip(unit['notes'], 400 if compact else 2000)}")
+        lines.append("")
+    return lines
 
 
 def render_pr_body(scan: dict, remediation: dict | None = None, *, repo: str = "",
@@ -112,98 +208,50 @@ def render_pr_body(scan: dict, remediation: dict | None = None, *, repo: str = "
             f"{_cell(unit.get('strategy', ''))} | {STATUS_LABEL.get(unit.get('status'), unit.get('status', ''))} |"
         )
 
-    lines += ["", "## Findings and changes", ""]
-    for index, unit in enumerate(units, start=1):
-        severity = SEV_LABEL.get(unit.get("severity"), "UNRATED")
-        lines.append(f"### {index}. {unit.get('title', 'Finding')} — {severity}")
-        lines.append("")
-        status = STATUS_LABEL.get(unit.get("status"), unit.get("status", ""))
-        lines.append(f"**Status:** {status}" + (f" · **Risk of change:** {unit['breaking_change_risk']}"
-                                                 if unit.get("breaking_change_risk") else ""))
-        lines.append("")
-        if unit.get("summary"):
-            lines.append(unit["summary"])
-            lines.append("")
-        if unit.get("change"):
-            lines.append("**What changed**")
-            lines.append("")
-            for bullet in unit["change"]:
-                lines.append(f"- {bullet}")
-            lines.append("")
-        shown = 0
-        for finding_id in unit.get("finding_ids", []):
-            finding = by_id.get(finding_id)
-            if not finding:
-                continue
-            shown += 1
-            if shown > 8:
-                break
-            lines.append(f"<details><summary>{finding_id} · {_cell(finding['title'])}</summary>")
-            lines.append("")
-            if finding.get("cve") or finding.get("cwe"):
-                ids = ", ".join(finding.get("cve") or []) + (" · " if finding.get("cve") and finding.get("cwe") else "") \
-                    + ", ".join(finding.get("cwe") or [])
-                lines.append(f"**Identifiers:** {ids}")
-                lines.append("")
-            location = finding.get("location") or {}
-            if location.get("file"):
-                lines.append(f"**Location:** `{location['file']}`" + (f":{location['line']}" if location.get("line") else ""))
-                lines.append("")
-            if finding.get("installed_version"):
-                lines.append(
-                    f"**Package:** `{finding.get('package')}` {finding.get('installed_version')} "
-                    f"→ `{finding.get('fix', {}).get('target_version') or 'no fixed release'}`"
-                )
-                lines.append("")
-            if finding.get("evidence"):
-                lines.append(f"**Evidence:** {finding['evidence']}")
-                lines.append("")
-            if location.get("snippet"):
-                lines.append("```")
-                lines.append(location["snippet"])
-                lines.append("```")
-                lines.append("")
-            if finding.get("impact"):
-                lines.append(f"**Why it matters:** {finding['impact']}")
-                lines.append("")
-            if finding.get("references"):
-                lines.append("**References:** " + " · ".join(finding["references"][:4]))
-                lines.append("")
-            lines.append("</details>")
-            lines.append("")
-        if len(unit.get("finding_ids", [])) > 8:
-            lines.append(f"_{len(unit['finding_ids']) - 8} more advisories for this package are listed in the scan report._")
-            lines.append("")
-
-        if unit.get("verification"):
-            lines.append("**How to verify**")
-            lines.append("")
-            for item in unit["verification"]:
-                lines.append(f"- {item}")
-            lines.append("")
-        focus = [by_id[fid].get("reviewer_focus") for fid in unit.get("finding_ids", []) if by_id.get(fid, {}).get("reviewer_focus")]
-        if focus:
-            lines.append(f"**Reviewer focus:** {focus[0]}")
-            lines.append("")
-        if unit.get("notes"):
-            lines.append(f"> {unit['notes']}")
-            lines.append("")
-
     not_fixed = [u for u in units if u.get("status") != "applied"]
+    tail: list[str] = []
     if not_fixed:
-        lines += ["## Left for a human (deliberately)", ""]
+        tail += ["## Left for a human (deliberately)", ""]
         for unit in not_fixed:
-            lines.append(f"- **{unit.get('title')}** — {STATUS_LABEL.get(unit.get('status'), '')}. {unit.get('notes') or unit.get('summary', '')}")
-        lines.append("")
+            tail.append(f"- **{_clip(unit.get('title'), 160)}** — {STATUS_LABEL.get(unit.get('status'), '')}. "
+                        f"{_clip(unit.get('notes') or unit.get('summary', ''), 300)}")
+        tail.append("")
 
     unreported = [f for f in findings if f["id"] not in {i for u in units for i in u.get("finding_ids", [])}]
     if unreported:
-        lines += ["## Reported but not in this PR", ""]
+        tail += ["## Reported but not in this PR", ""]
         for finding in unreported[:20]:
-            lines.append(f"- `{finding['id']}` {SEV_LABEL.get(finding['severity'], '')} — {_cell(finding['title'])}")
+            tail.append(f"- `{finding['id']}` {SEV_LABEL.get(finding['severity'], '')} — {_cell(finding['title'])}")
         if len(unreported) > 20:
-            lines.append(f"- … and {len(unreported) - 20} more in the scan report")
-        lines.append("")
+            tail.append(f"- … and {len(unreported) - 20} more in the scan report")
+        tail.append("")
+
+    lines += ["", "## Findings and changes", ""]
+    notes_length = len(" ".join(extra_notes or []))
+    budget = PR_BODY_LIMIT - len("\n".join(lines)) - len("\n".join(tail)) - notes_length - 200
+
+    # Applied units earn the detail; the rest get a heading and a reason until the budget runs out.
+    order = sorted(range(len(units)), key=lambda i: (
+        units[i].get("status") != "applied",
+        SEV_ORDER.index(units[i]["severity"]) if units[i].get("severity") in SEV_ORDER else len(SEV_ORDER),
+    ))
+    omitted: list[int] = []
+    for index in order:
+        full = _detail_block(index + 1, units[index], by_id, compact=False)
+        for candidate in (full, _detail_block(index + 1, units[index], by_id, compact=True)):
+            text = "\n".join(candidate)
+            if len(text) <= budget:
+                lines += candidate
+                budget -= len(text)
+                break
+        else:
+            omitted.append(index + 1)
+    if omitted:
+        shown = ", #".join(str(i) for i in omitted[:12]) + (", …" if len(omitted) > 12 else "")
+        lines += [f"_{len(omitted)} unit section(s) did not fit in a pull request body (#{shown}); "
+                  "the full detail is in the scan report._", ""]
+
+    lines += tail
 
     lines += [
         "## How to verify this PR",

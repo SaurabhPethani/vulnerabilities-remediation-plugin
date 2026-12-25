@@ -77,7 +77,12 @@ There is no build step and no runtime dependency beyond the Python 3.11+ standar
 
 - `tests/fixtures/*` are scanned by tests; adding a file there can change expected rule counts.
 - `parsers.discover` drops manifest rows when a lockfile exists for that ecosystem; add new
-  lockfile names to `lock_names` or versions will double-report.
+  lockfile names to `lock_names` or versions will double-report. The declaration is carried onto the
+  surviving row (`declared`, `declared_in`) only when `constraints.satisfies(declared, version)` is
+  not False — never assume a lockfile row is the copy a manifest declares.
+- Pull request bodies are budgeted (`report.PR_BODY_LIMIT`) because GitHub rejects anything over
+  65,536 characters; a real 124-finding scan rendered 90 KB and the PR could not be created at all.
+  `publish_pr` truncates as a last resort, and validates `--base` against the repository's default.
 - Rendered PR bodies are asserted in `tests/test_pipeline.py`; changing section titles breaks tests
   on purpose, because reviewers depend on them.
 - The plugin targets GitHub for PR creation. Git operations are host-agnostic.
