@@ -92,3 +92,15 @@ def test_scope_is_written_into_findings_json(tmp_path):
     payload = json.loads((out / "findings.json").read_text())
 
     assert payload["scan"]["scope"]["skipped_files"] == 1
+
+
+def test_the_scanners_own_rule_tables_are_never_scanned():
+    """A vendored copy of this skill flagged its own patterns.json as vulnerable code."""
+    from vulnlib import ignore, parsers
+
+    rules = ignore.rule_tables()
+    assert rules.name == "rules"
+    assert ignore.Ignores(root=rules.parent, patterns=[]).reason("rules/patterns.json") == ignore.RULE_TABLE
+
+    scanned = {path.name for path in parsers.iter_files(rules.parent)}
+    assert "patterns.json" not in scanned

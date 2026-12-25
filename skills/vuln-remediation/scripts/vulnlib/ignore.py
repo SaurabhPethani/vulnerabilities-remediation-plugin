@@ -30,6 +30,15 @@ DEFAULT_DIR_NAMES = {
 
 NEVER = "<always>"
 
+# The scanner's own rule tables describe what to look for. Scanning them reports the
+# rule text as if it were code, which is why a vendored copy of this skill flags itself.
+RULE_TABLE = "scanner rule tables"
+
+
+def rule_tables() -> Path:
+    """The `rules` directory shipped beside this module."""
+    return Path(__file__).resolve().parent / "rules"
+
 
 def _pattern_matches(pattern: str, rel: str) -> bool:
     """Glob match with gitignore habits: `*` also crosses `/`, `dir/` is a prefix."""
@@ -52,6 +61,9 @@ class Ignores:
     def reason(self, rel: str) -> str | None:
         """Why `rel` is out of scope, or None when it is in scope."""
         parts = rel.split("/")
+        if rule_tables() == (self.root / rel).resolve().parent or \
+                rule_tables() in (self.root / rel).resolve().parents:
+            return RULE_TABLE
         if any(part in ALWAYS_DIR_NAMES for part in parts):
             return NEVER
         matched: str | None = None
