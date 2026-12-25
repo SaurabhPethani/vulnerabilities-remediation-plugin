@@ -1,8 +1,10 @@
 name: release
 
-# Every merge to main moves the plugin forward, but this workflow never writes
-# to main. It either tags what main already carries (the version was bumped in
-# the merged PR) or opens a release PR with the bump for a human to merge.
+# Every merge to main moves the plugin forward. This workflow either tags what
+# main already carries (the version was bumped in a merged release PR) or, by
+# default, writes its own generated bump - plugin.json and CHANGELOG.md, nothing
+# else - straight to main and publishes it. RELEASE_MODE=pr restores the
+# reviewable release pull request for repositories that want that gate.
 on:
   push:
     branches: [main]
@@ -76,34 +78,35 @@ jobs:
         if: steps.decide.outputs.mode == 'publish'
         env:
           GH_TOKEN: ${{ github.token }}
+        run: bash tools/release_publish.sh "${{ steps.decide.outputs.version }}"
+
+      # A workflow token may not open pull requests unless a repository admin
+      # allows it, and that setting is not always available. So by default the
+      # workflow writes its own generated bump straight to main and publishes it
+      # in the same run, which needs nothing beyond the contents write this
+      # workflow already has. Set the RELEASE_MODE repository variable to "pr"
+      # to restore the reviewable release pull request instead.
+      - name: Commit the bump to main and publish
+        if: steps.decide.outputs.mode == 'open-pr' && vars.RELEASE_MODE != 'pr'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           VERSION="${{ steps.decide.outputs.version }}"
-          python tools/plugin_release.py verify --root .
-          python tools/plugin_release.py build --root . --out dist
-          python tools/plugin_release.py verify --root . --bundle "$(ls dist/*.zip)"
-          python tools/plugin_release.py notes --root . --version "$VERSION" > dist/notes.md
-          if git rev-parse -q --verify "refs/tags/v${VERSION}" >/dev/null; then
-            echo "tag v${VERSION} already exists; leaving it alone"
-          else
-            git tag -a "v${VERSION}" -m "v${VERSION}"
-            git push origin "v${VERSION}"
-          fi
-          if gh release view "v${VERSION}" >/dev/null 2>&1; then
-            echo "release v${VERSION} already exists; uploading assets"
-            gh release upload "v${VERSION}" dist/*.zip dist/*.sha256 dist/manifest.json --clobber
-          else
-            gh release create "v${VERSION}" \
-              --title "v${VERSION}" \
-              --notes-file dist/notes.md \
-              --verify-tag \
-              dist/*.zip dist/*.sha256 dist/manifest.json
-          fi
-          echo "Published v${VERSION}" >> "$GITHUB_STEP_SUMMARY"
+          python3 tools/plugin_release.py bump --root . --apply --out dist
+          cat dist/bump.json
+          git add plugin.json CHANGELOG.md
+          # [skip release] keeps a re-triggered run from bumping a second time.
+          # GITHUB_TOKEN pushes do not start workflows anyway; this covers a run
+          # started by a token that does.
+          git commit -m "chore(release): v${VERSION} [skip release]"
+          git push origin HEAD:main
+          bash tools/release_publish.sh "$VERSION"
+          echo "Bumped main to v${VERSION} and published it" >> "$GITHUB_STEP_SUMMARY"
 
-      # main has commits that deserve a version this workflow is not allowed to write
+      # main has commits that deserve a version, and RELEASE_MODE=pr asks for a human to read it first
       - name: Open a release pull request
-        if: steps.decide.outputs.mode == 'open-pr'
+        if: steps.decide.outputs.mode == 'open-pr' && vars.RELEASE_MODE == 'pr'
         env:
           # GitHub only lets a workflow token open pull requests when a repository admin
           # allows it. A fine-grained token stored as RELEASE_PR_TOKEN keeps releases

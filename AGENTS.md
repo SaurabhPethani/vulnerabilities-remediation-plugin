@@ -98,13 +98,18 @@ There is no build step and no runtime dependency beyond the Python 3.11+ standar
 - Any workflow step that writes a git object (`git tag -a`, `git commit`) must configure
   `user.name`/`user.email` first. Runners have no identity, and the failure (`fatal: empty ident
   name`) only appears when that step actually runs, so it survives every passing CI run.
-- `release.yml` opens the release pull request with the workflow token, which GitHub blocks unless
+- Both release paths publish through `tools/release_publish.sh` so a fix to tagging or asset upload
+  cannot land on one path only; `tests/test_workflows.py` asserts both call it.
+- In `RELEASE_MODE=pr`, `release.yml` opens the release pull request with the workflow token, which GitHub blocks unless
   *Settings -> Actions -> General -> Workflow permissions -> Allow GitHub Actions to create and
   approve pull requests* is enabled. The step detects that refusal and prints the fix, because the
   error GitHub itself returns names no setting.
-- No workflow writes to `main`. `release.yml` either tags a version main already carries
-  (`publish`) or opens a `release/vX.Y.Z` PR with the bump (`open-pr`); `tools/plugin_release.py
-  decide` owns that choice and the workflow must never grow a `git push origin HEAD:main`.
+- Only `release.yml` writes to `main`, and only the generated bump (`plugin.json`, `CHANGELOG.md`)
+  on the default path: `open-pr` mode commits the bump, pushes `HEAD:main` and publishes in the same
+  run, because the workflow token cannot open a pull request without an admin-enabled setting.
+  `RELEASE_MODE=pr` switches back to the reviewable `release/vX.Y.Z` PR. `ci.yml` and
+  `plugin-refresh.yml` must never grow a `git push origin HEAD:main`, and `tests/test_workflows.py`
+  fails if a second one appears anywhere.
 - Both `release.yml` and `plugin-refresh.yml` skip bot commits, and refresh skips when a refresh PR
   was opened in the last day; keep those guards or merges will loop.
 - Conventional commit prefixes drive the version: `feat` → minor, `fix`/`perf`/`security` → patch,

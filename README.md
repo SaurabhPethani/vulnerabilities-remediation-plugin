@@ -198,11 +198,10 @@ Three workflows. Two are deterministic, one is not, and that split is the point.
 
 ```
 merge to main ──> ci.yml (gate) ──> release.yml ──> decide
-                                                    ├─ version already bumped?  -> tag + publish + Release
-                                                    ├─ commits deserve a bump?  -> open release PR
-                                                    └─ nothing version-worthy?  -> exit quietly
-
-release PR merged ──> release.yml ──> version is now ahead ──> tag + publish
+                                                    ├─ version already bumped?   -> tag + publish + Release
+                                                    ├─ commits deserve a bump?   -> bump main, tag, publish
+                                                    │                               (RELEASE_MODE=pr: release PR instead)
+                                                    └─ nothing version-worthy?   -> exit quietly
 
 merge to main ──┐
 weekly cron   ──┼─> plugin-refresh.yml ──> OpenHands conversation
@@ -219,18 +218,25 @@ unzipped and re-verified so a broken package cannot ship.
 | Situation | Mode | What happens |
 | --- | --- | --- |
 | `plugin.json` is newer than the last tag | `publish` | verify, build, tag `vX.Y.Z`, create the Release with the bundle, `sha256` and manifest |
-| main has commits that deserve a bump | `open-pr` | open `release/vX.Y.Z` with the bump, changelog entry and an `release` label |
+| main has commits that deserve a bump | `open-pr` | bump `plugin.json` and `CHANGELOG.md` on main, tag it, publish the Release |
 | neither | `none` | say so in the job summary and stop |
 
-Opening the release pull request is the one step that needs permission no workflow token has by
-default. Store a fine-grained token with pull request write access as the `RELEASE_PR_TOKEN` secret
-and the workflow uses it; otherwise a repository admin has to allow *Settings → Actions → General →
-Workflow permissions → Allow GitHub Actions to create and approve pull requests*. When neither is in
-place the run fails with the reason, leaves `release/vX.Y.Z` pushed, and links the compare page.
+The bump is generated, never hand-written: `tools/plugin_release.py bump` rewrites two files, the
+workflow commits exactly those two with `[skip release]` in the message, pushes, and runs
+`tools/release_publish.sh` - the same script the `publish` path uses. That needs nothing beyond the
+`contents: write` the workflow already holds, so a merge to main ships a release with no one in the
+loop.
 
-The workflow never writes to `main`. The bump arrives the same way every other change does: as a
-reviewable pull request. Version levels come from the conventional commits merged since the last
-tag (`feat:` → minor, `fix:`/`perf:`/`security:` → patch, `!` or `BREAKING CHANGE` → major,
+If you want a human to read the version and the changelog before it ships, set the `RELEASE_MODE`
+repository variable to `pr`. The workflow then opens `release/vX.Y.Z` with the bump, the changelog
+entry and a `release` label, and the merge publishes it. Opening that pull request is the one step
+that needs permission a workflow token does not have by default: store a fine-grained token with
+pull request write access as the `RELEASE_PR_TOKEN` secret, or let an admin allow *Settings →
+Actions → General → Workflow permissions → Allow GitHub Actions to create and approve pull
+requests*. Without either, the run fails with the reason, leaves `release/vX.Y.Z` pushed, and links
+the compare page.
+
+Version levels come from the conventional commits merged since the last tag (`feat:` → minor, `fix:`/`perf:`/`security:` → patch, `!` or `BREAKING CHANGE` → major,
 `docs:`/`ci:`/`chore:` → no release, merge commits ignored).
 
 Bundle builds are byte-for-byte reproducible: sorted paths, fixed timestamps, fixed compression
@@ -256,7 +262,8 @@ through the same release path as any other change.
 | `OPENHANDS_CLOUD_API_KEY` | repository secret | lets `plugin-refresh` start the agent conversation |
 | `OPENHANDS_BASE_URL` | repository variable (optional) | self-hosted or Enterprise API host |
 | `PLUGIN_REFRESH_MODEL` | repository variable (optional) | the model named in the brief and the PR title |
-| Branch protection: allow the Actions bot to push tags and `release/*` branches | repository settings | the workflow tags releases and opens the release PR, but never pushes to `main` |
+| `RELEASE_MODE` | repository variable (optional) | set to `pr` to review the bump in a release pull request; unset, the workflow bumps and tags on its own |
+| Branch protection: allow the Actions bot to push tags and `release/*` branches | repository settings | the workflow tags releases, and in `pr` mode opens the release branch |
 
 Without the secret, `plugin-refresh` does nothing and says so in the job summary; `ci` and
 `release` keep working. To run a refresh by hand:

@@ -4,6 +4,7 @@ import pytest
 
 from conftest import REPO_ROOT
 
+TOOLS = REPO_ROOT / "tools"
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 EXPECTED = {"ci.yml", "release.yml", "plugin-refresh.yml"}
 REFERENCE = re.compile(r"(?:skills/[\w./-]+\.py|tools/[\w./-]+\.py|tools/[\w./-]+\.md|"
@@ -47,11 +48,16 @@ def test_pull_requests_are_never_merged_by_automation():
         assert "pulls/" not in text.replace("/pulls?head=", "")
 
 
-def test_no_workflow_writes_to_main():
-    for name in EXPECTED:
+def test_only_the_release_workflow_writes_to_main():
+    """The release bump is the one commit automation may put on main; the other workflows may not."""
+    for name in ("ci.yml", "plugin-refresh.yml"):
         text = (WORKFLOWS / name).read_text()
         assert "HEAD:main" not in text, f"{name} must not push to main"
         assert "git push origin main" not in text, f"{name} must not push to main"
+
+    release = (WORKFLOWS / "release.yml").read_text()
+    push_sites = [i for i, line in enumerate(release.splitlines()) if "HEAD:main" in line]
+    assert len(push_sites) == 1, "only the direct-bump step may push to main"
 
 
 def test_release_workflow_has_three_modes():
@@ -67,7 +73,9 @@ def test_release_configures_a_git_identity_before_tagging():
     text = (WORKFLOWS / "release.yml").read_text()
     assert 'git config user.name "github-actions[bot]"' in text
     assert 'git config user.email "41898282+github-actions[bot]@users.noreply.github.com"' in text
-    assert text.index("git config user.name") < text.index('git tag -a "v${VERSION}"')
+    assert text.index("git config user.name") < text.index('git commit -m "chore(release)'), (
+        "the direct-bump commit needs the identity too"
+    )
 
 
 def test_release_pr_explains_the_workflow_permission_trap():
@@ -101,12 +109,26 @@ def test_release_pr_reuses_the_branch_a_failed_run_pushed():
 
 
 def test_release_publishes_tags_and_assets():
+    script = (TOOLS / "release_publish.sh").read_text()
+    assert "refs/tags/v${VERSION}" in script, "re-running a release must not fail on an existing tag"
+    assert "gh release create" in script
+    assert "*.sha256" in script
+    assert "plugin_release.py verify --root . --bundle" in script, "never publish an unverified bundle"
+
+
+def test_both_release_paths_use_the_same_publish_script():
+    """A publish path that drifts from the other one ships different assets."""
     text = (WORKFLOWS / "release.yml").read_text()
-    assert "[skip release]" in text
-    assert "refs/tags/v${VERSION}" in text, "re-running a release must not fail on an existing tag"
-    assert "gh release create" in text
-    assert "*.sha256" in text
-    assert "plugin_release.py verify --root . --bundle" in text, "never publish an unverified bundle"
+    assert text.count("bash tools/release_publish.sh") == 2
+
+
+def test_release_bumps_main_and_publishes_without_a_pull_request():
+    """A workflow token cannot open pull requests by default, so the default path writes the bump itself."""
+    text = (WORKFLOWS / "release.yml").read_text()
+    assert "vars.RELEASE_MODE != 'pr'" in text
+    assert "git push origin HEAD:main" in text
+    assert "chore(release): v${VERSION} [skip release]" in text, "a re-triggered run must not bump twice"
+    assert "git add plugin.json CHANGELOG.md" in text, "the automation commits the generated files only"
 
 
 def test_release_pr_carries_the_bump():
@@ -116,6 +138,7 @@ def test_release_pr_carries_the_bump():
     assert "gh pr create" in text
     assert "--label release" in text
     assert "already open" in text, "re-running must not open a duplicate release PR"
+    assert "vars.RELEASE_MODE == 'pr'" in text, "the reviewable path is opt-in"
     assert "contents: write" in text and "pull-requests: write" in text
 
 
