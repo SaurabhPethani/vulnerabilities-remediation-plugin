@@ -196,12 +196,12 @@ tooling (version decisions, changelog ordering, bundle reproducibility, layout v
 Three workflows. Two are deterministic, one is not, and that split is the point.
 
 ```
-merge to main ──> ci.yml (gate) ──> release.yml
-                                     ├─ bump version from conventional commits
-                                     ├─ prepend CHANGELOG entry
-                                     ├─ build reproducible zip + sha256 + manifest
-                                     ├─ tag vX.Y.Z and publish a GitHub Release
-                                     └─ nothing to release? exit quietly
+merge to main ──> ci.yml (gate) ──> release.yml ──> decide
+                                                    ├─ version already bumped?  -> tag + publish + Release
+                                                    ├─ commits deserve a bump?  -> open release PR
+                                                    └─ nothing version-worthy?  -> exit quietly
+
+release PR merged ──> release.yml ──> version is now ahead ──> tag + publish
 
 merge to main ──┐
 weekly cron   ──┼─> plugin-refresh.yml ──> OpenHands conversation
@@ -213,12 +213,22 @@ manual        ──┘                          └─ one PR: catalogue + rule
 Python 3.11–3.13, an offline scan of the fixture, a layout check, then a bundle build that is
 unzipped and re-verified so a broken package cannot ship.
 
-`release.yml` turns a merge into a release only when the conventional commits in it change the
-plugin (`feat:` → minor, `fix:`/`perf:`/`security:` → patch, `!` or `BREAKING CHANGE` → major,
-`docs:`/`ci:`/`chore:` → no release). It commits the bump with `[skip release]`, tags it, and
-attaches the bundle plus `manifest.json` with per-file hashes. Bundle builds are byte-for-byte
-reproducible: sorted paths, fixed timestamps, fixed compression level. That makes the published
-sha256 worth checking.
+`release.yml` takes one of three paths, decided by `tools/plugin_release.py decide`:
+
+| Situation | Mode | What happens |
+| --- | --- | --- |
+| `plugin.json` is newer than the last tag | `publish` | verify, build, tag `vX.Y.Z`, create the Release with the bundle, `sha256` and manifest |
+| main has commits that deserve a bump | `open-pr` | open `release/vX.Y.Z` with the bump, changelog entry and an `release` label |
+| neither | `none` | say so in the job summary and stop |
+
+The workflow never writes to `main`. The bump arrives the same way every other change does: as a
+reviewable pull request. Version levels come from the conventional commits merged since the last
+tag (`feat:` → minor, `fix:`/`perf:`/`security:` → patch, `!` or `BREAKING CHANGE` → major,
+`docs:`/`ci:`/`chore:` → no release, merge commits ignored).
+
+Bundle builds are byte-for-byte reproducible: sorted paths, fixed timestamps, fixed compression
+level. That is what makes the published sha256 worth checking, and why `verify --bundle` unzips the
+archive and runs every script's `--help` before `gh release create` is allowed to run.
 
 `plugin-refresh.yml` is the part that has to react to a new model. It does not generate content
 itself — it starts one OpenHands conversation with `tools/refresh_prompt.md`, and the agent adds
@@ -239,7 +249,7 @@ through the same release path as any other change.
 | `OPENHANDS_CLOUD_API_KEY` | repository secret | lets `plugin-refresh` start the agent conversation |
 | `OPENHANDS_BASE_URL` | repository variable (optional) | self-hosted or Enterprise API host |
 | `PLUGIN_REFRESH_MODEL` | repository variable (optional) | the model named in the brief and the PR title |
-| Actions bot write access to `main` | branch protection | the release commit and tag are pushed by the workflow |
+| Branch protection: allow the Actions bot to push tags and `release/*` branches | repository settings | the workflow tags releases and opens the release PR, but never pushes to `main` |
 
 Without the secret, `plugin-refresh` does nothing and says so in the job summary; `ci` and
 `release` keep working. To run a refresh by hand:

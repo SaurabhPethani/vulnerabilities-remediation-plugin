@@ -45,17 +45,40 @@ def test_pull_requests_are_never_merged_by_automation():
         text = (WORKFLOWS / name).read_text()
         assert "gh pr merge" not in text
         assert "pulls/" not in text.replace("/pulls?head=", "")
-        assert "git push origin HEAD:main" not in text or name == "release.yml"
 
 
-def test_release_workflow_skips_its_own_commit():
+def test_no_workflow_writes_to_main():
+    for name in EXPECTED:
+        text = (WORKFLOWS / name).read_text()
+        assert "HEAD:main" not in text, f"{name} must not push to main"
+        assert "git push origin main" not in text, f"{name} must not push to main"
+
+
+def test_release_workflow_has_three_modes():
+    text = (WORKFLOWS / "release.yml").read_text()
+    assert "plugin_release.py decide" in text
+    assert "steps.decide.outputs.mode == 'publish'" in text
+    assert "steps.decide.outputs.mode == 'open-pr'" in text
+    assert "steps.decide.outputs.mode == 'none'" in text
+
+
+def test_release_publishes_tags_and_assets():
     text = (WORKFLOWS / "release.yml").read_text()
     assert "[skip release]" in text
-    assert "git diff --cached --quiet" in text, "a merge that already bumped the version must not fail"
     assert "refs/tags/v${VERSION}" in text, "re-running a release must not fail on an existing tag"
-    assert "plugin_release.py bump" in text
     assert "gh release create" in text
-    assert "sha256" in text or "*.sha256" in text
+    assert "*.sha256" in text
+    assert "plugin_release.py verify --root . --bundle" in text, "never publish an unverified bundle"
+
+
+def test_release_pr_carries_the_bump():
+    text = (WORKFLOWS / "release.yml").read_text()
+    assert "plugin_release.py bump" in text
+    assert 'BRANCH="release/v${VERSION}"' in text
+    assert "gh pr create" in text
+    assert "--label release" in text
+    assert "already open" in text, "re-running must not open a duplicate release PR"
+    assert "contents: write" in text and "pull-requests: write" in text
 
 
 def test_refresh_workflow_cannot_loop_forever():

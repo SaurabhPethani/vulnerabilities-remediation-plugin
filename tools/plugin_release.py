@@ -131,6 +131,16 @@ def commits_since(root: Path, tag: str | None) -> list[str]:
     return [chunk.strip() for chunk in out.split(chr(30)) if chunk.strip()]
 
 
+def version_ahead(current: str, tag: str | None) -> bool:
+    """True when the manifest is newer than the last tag, i.e. ready to publish as is."""
+    if tag is None:
+        return True
+    try:
+        return parse_version(current) > parse_version(tag.lstrip("v").split("-")[0])
+    except ReleaseError:
+        return False
+
+
 def plan_release(root: Path, level: str = "auto") -> dict:
     plugin = json.loads((root / "plugin.json").read_text())
     current = plugin["version"]
@@ -145,8 +155,18 @@ def plan_release(root: Path, level: str = "auto") -> dict:
         "level": level,
         "tag": tag,
         "released": level == "initial" or target != current,
+        "ahead": version_ahead(current, tag),
         "commits": messages,
     }
+
+
+def decide_mode(plan: dict) -> str:
+    """publish: tag what main already carries. open-pr: propose a bump for review. none: nothing to do."""
+    if plan["ahead"]:
+        return "publish"
+    if plan["released"]:
+        return "open-pr"
+    return "none"
 
 
 # --------------------------------------------------------------------------
@@ -462,6 +482,21 @@ def cmd_bump(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_decide(args: argparse.Namespace) -> int:
+    plan = plan_release(Path(args.root), args.level)
+    mode = decide_mode(plan)
+    version = plan["current"] if mode == "publish" else plan["next"]
+    print(json.dumps({
+        "mode": mode,
+        "version": version,
+        "level": plan["level"],
+        "tag": plan["tag"],
+        "ahead": plan["ahead"],
+        "released": plan["released"],
+    }, indent=2))
+    return 0
+
+
 def cmd_build(args: argparse.Namespace) -> int:
     print(json.dumps(build_bundle(Path(args.root), Path(args.out)), indent=2))
     return 0
@@ -505,6 +540,10 @@ def main(argv: list[str] | None = None) -> int:
     bump.add_argument("--out", help="directory for notes.md")
     bump.add_argument("--date", help="release date (default: today)")
     bump.set_defaults(func=cmd_bump)
+
+    decide = sub.add_parser("decide", parents=[common], help="publish, open a release PR, or do nothing")
+    decide.add_argument("--level", default="auto", choices=["auto", "major", "minor", "patch", "none"])
+    decide.set_defaults(func=cmd_decide)
 
     build = sub.add_parser("build", parents=[common], help="build the distribution bundle")
     build.add_argument("--out", default="dist")

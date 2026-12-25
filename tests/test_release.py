@@ -50,6 +50,52 @@ def test_decide_level_reads_conventional_commits():
     assert plugin_release.decide_level(["unconventional subject"]) == "none"
 
 
+def test_version_ahead_compares_manifest_to_tag():
+    assert plugin_release.version_ahead("1.1.0", None) is True
+    assert plugin_release.version_ahead("1.1.0", "v1.0.0") is True
+    assert plugin_release.version_ahead("1.0.0", "v1.0.0") is False
+    assert plugin_release.version_ahead("1.0.0", "v1.1.0") is False
+    assert plugin_release.version_ahead("2.0.0", "not-a-version") is False
+
+
+def test_decide_mode_covers_the_three_outcomes():
+    assert plugin_release.decide_mode({"ahead": True, "released": True}) == "publish"
+    assert plugin_release.decide_mode({"ahead": False, "released": True}) == "open-pr"
+    assert plugin_release.decide_mode({"ahead": False, "released": False}) == "none"
+
+
+def test_decide_cli_reports_publish_when_the_branch_already_bumped(tmp_path, capsys):
+    repo = _skeleton(tmp_path)
+    (repo / "plugin.json").write_text(json.dumps({"name": "demo", "version": "1.1.0",
+                                                  "description": "x", "license": "Apache-2.0"}) + "\n")
+    _git(repo, "init", "-b", "main")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "chore(release): v1.1.0")
+    _git(repo, "tag", "v1.0.0")
+    assert plugin_release.main(["decide", "--root", str(repo)]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["mode"] == "publish"
+    assert payload["version"] == "1.1.0"
+
+
+def test_decide_cli_opens_a_pr_when_main_needs_a_bump(tmp_path, capsys):
+    repo = _skeleton(tmp_path)
+    (repo / "plugin.json").write_text(json.dumps({"name": "demo", "version": "1.0.0",
+                                                  "description": "x", "license": "Apache-2.0"}) + "\n")
+    _git(repo, "init", "-b", "main")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "feat: first")
+    _git(repo, "tag", "v1.0.0")
+    (repo / "README.md").write_text("x\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "feat: new class")
+
+    assert plugin_release.main(["decide", "--root", str(repo)]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["mode"] == "open-pr"
+    assert payload["version"] == "1.1.0"
+
+
 def test_changelog_entry_groups_commits():
     entry = plugin_release.render_changelog_entry(
         "1.1.0", "2026-01-02",

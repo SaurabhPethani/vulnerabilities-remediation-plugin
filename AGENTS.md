@@ -80,9 +80,11 @@ There is no build step and no runtime dependency beyond the Python 3.11+ standar
 - Bundle builds must stay reproducible: sorted paths, `date_time=(1980, 1, 1, 0, 0, 0)`, fixed
   compress level. A test compares two builds byte for byte; do not add wall-clock data or hashes of
   the working tree to the archive.
-- The release job pushes its own commit to `main` with `[skip release]` in the message. Both
-  `release.yml` and `plugin-refresh.yml` skip bot commits, and refresh skips when a refresh PR was
-  opened in the last day; keep those guards or merges will loop.
+- No workflow writes to `main`. `release.yml` either tags a version main already carries
+  (`publish`) or opens a `release/vX.Y.Z` PR with the bump (`open-pr`); `tools/plugin_release.py
+  decide` owns that choice and the workflow must never grow a `git push origin HEAD:main`.
+- Both `release.yml` and `plugin-refresh.yml` skip bot commits, and refresh skips when a refresh PR
+  was opened in the last day; keep those guards or merges will loop.
 - Conventional commit prefixes drive the version: `feat` → minor, `fix`/`perf`/`security` → patch,
   `!`/`BREAKING CHANGE` → major, everything else → no release. Merge commits are ignored.
 - `dist/` is generated; it is git-ignored and must never be committed.
