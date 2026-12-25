@@ -32,6 +32,9 @@ class ApiError(RuntimeError):
     pass
 
 
+GITHUB_BODY_LIMIT = 65_536
+
+
 class GitHub:
     def __init__(self, token: str, api: str = "https://api.github.com"):
         self.token = token
@@ -167,6 +170,13 @@ def main(argv: list[str] | None = None) -> int:
     title = args.title or report.suggest_title(scan, remediation)
     body_path = Path(args.body_file) if args.body_file else remediation_dir / "pr-body.md"
     body = body_path.read_text() if body_path.is_file() else report.render_pr_body(scan, remediation, repo=slug)
+    if len(body) > GITHUB_BODY_LIMIT:
+        # A rendered body can arrive here from a file the agent wrote by hand.
+        cut = body.rfind("\n\n", 0, GITHUB_BODY_LIMIT - 200)
+        body = body[: cut if cut > 0 else GITHUB_BODY_LIMIT - 200].rstrip()
+        body += ("\n\n_The rest of this report did not fit in a pull request body; "
+                 "the full detail is in the scan report._\n")
+        print(f"warning: body truncated to {len(body)} characters (GitHub limit {GITHUB_BODY_LIMIT})", file=sys.stderr)
 
     has_git = (root / ".git").exists()
     dirty = gitops.has_changes(root) if has_git else False
@@ -204,6 +214,20 @@ def main(argv: list[str] | None = None) -> int:
 
     api_url = os.environ.get("GITHUB_API_URL", "https://api.github.com")
     client = GitHub(token, api_url)
+
+    default_branch = client.get(f"/repos/{slug}").get("default_branch")
+    if args.base and args.base != default_branch:
+        try:
+            client.get(f"/repos/{slug}/branches/{args.base}")
+        except ApiError as exc:
+            if "404" in str(exc):
+                print(f"error: this repository has no branch '{args.base}'; its default branch is "
+                      f"'{default_branch or 'unknown'}'. Pass --base {default_branch or '<name>'} or omit --base.",
+                      file=sys.stderr)
+                return 2
+            raise
+    base = args.base or default_branch or base
+    print(f"base: {base} · head: {head}")
 
     applied = [u for u in remediation.get("units", []) if u.get("status") == "applied"]
     if not applied and not args.dry_run:

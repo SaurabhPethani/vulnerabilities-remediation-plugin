@@ -118,11 +118,25 @@ def test_code_unit_titles_keep_the_model_sentence_and_name_the_file():
     assert joined[0].title == "2 findings in hello/views.py: Unauthenticated GET writes a row"
 
 
-def test_title_reflects_severity_counts():
+def test_title_describes_the_change_when_nothing_is_applied():
     scan = build_scan()
     title = report.suggest_title(scan)
-    assert title.startswith("chore(security): remediate 3 findings")
+    assert title.startswith("chore(security): 3 findings need review")
     assert "2 high" in title
+
+
+def test_title_describes_the_change_when_something_is_applied():
+    """The scan counts are the backlog; a title must not read as if they were all fixed."""
+    scan = build_scan()
+    applied = {"units": [{"id": "FIX-01", "title": "Upgrade next-auth to 5.0.0-beta.32",
+                          "status": "applied", "finding_ids": ["VR-0001"]}]}
+    assert report.suggest_title(scan, applied) == "fix(security): Upgrade next-auth to 5.0.0-beta.32"
+
+    two = {"units": [{"id": "FIX-01", "title": "Upgrade next-auth to 5.0.0-beta.32", "status": "applied",
+                      "finding_ids": ["VR-0001"]},
+                     {"id": "FIX-02", "title": "Upgrade postcss to 8.5.23", "status": "applied",
+                      "finding_ids": ["VR-0002"]}]}
+    assert report.suggest_title(scan, two) == "fix(security): Upgrade next-auth to 5.0.0-beta.32 and 1 more"
 
 
 def test_remediate_bumps_exact_pins_only(fixture_repo, tmp_path):
@@ -419,3 +433,85 @@ def test_refused_edit_is_reported_as_needs_human_not_failed(tmp_path):
     assert "<6.2" in unit["notes"]
     assert unit["verification"][0].startswith("Rewrite the constraint so it requires 6.2")
     assert unit["change"] == []
+
+
+def test_npm_guidance_names_the_lockfile_the_repository_uses():
+    """Telling a pnpm project to run `npm install` sends the reviewer down the wrong path."""
+    from vulnlib.models import Package
+    from vulnlib import osv as osv_mod
+
+    adv = osv_mod.Advisory(osv_id="GHSA-x", title="test", severity="high", fixed_versions=["7.1.1"])
+    pnpm = Package("cross-spawn", "7.0.3", "npm", "pnpm-lock.yaml", direct=False)
+    fix = triage._dependency_fix(pnpm, "7.1.1", adv)
+    assert "pnpm-lock.yaml" in fix.summary
+    assert "pnpm update cross-spawn" in fix.summary
+    assert "package-lock.json" not in fix.summary
+
+    yarn = Package("cross-spawn", "7.0.3", "npm", "yarn.lock", direct=False)
+    assert "yarn up cross-spawn" in triage._dependency_fix(yarn, "7.1.1", adv).summary
+
+    # An editable declaration needs the command that rewrites it, not one that refreshes the tree.
+    declared = Package("next-auth", "5.0.0-beta.25", "npm", "pnpm-lock.yaml",
+                       direct=True, declared="5.0.0-beta.25", declared_in="package.json")
+    fix = triage._dependency_fix(declared, "5.0.0-beta.32", adv)
+    assert fix.strategy == "bump"
+    assert "pnpm add next-auth@5.0.0-beta.32" in fix.summary
+    assert fix.manifests == ["package.json"]
+
+
+def test_major_upgrades_are_not_advertised_as_automated():
+    """The default policy refuses major jumps, so the scan must not count them as fixes."""
+    from vulnlib.models import Package
+    from vulnlib import osv as osv_mod
+
+    adv = osv_mod.Advisory(osv_id="GHSA-y", title="test", severity="high", fixed_versions=["4.6.6"])
+    major = Package("zod", "3.25.17", "npm", "package.json", direct=True, declared="^3.25.17")
+    assert triage._dependency_fix(major, "4.6.6", adv).automated is False
+
+    minor = Package("zod", "3.25.17", "npm", "package.json", direct=True, declared="^3.25.17")
+    assert triage._dependency_fix(minor, "3.25.30", adv).automated is True
+
+
+def _big_scan(units=30, per_unit=8, evidence="x" * 3000):
+    from vulnlib.models import Finding, Fix, Location
+
+    findings, fix_units = [], []
+    for u in range(units):
+        ids = []
+        for k in range(per_unit):
+            fid = f"VR-{u:02d}{k:02d}"
+            ids.append(fid)
+            findings.append(Finding(id=fid, source="osv", kind="dependency", title=f"Advisory {fid}",
+                                    severity="high", package=f"pkg{u}", installed_version="1.0.0",
+                                    evidence=evidence, impact=evidence,
+                                    location=Location(file="package-lock.json"),
+                                    fix=Fix(strategy="lockfile", target_version="2.0.0",
+                                            manifests=["package-lock.json"])))
+        fix_units.append({"id": f"FIX-{u:02d}", "title": f"Upgrade pkg{u}", "severity": "high",
+                          "strategy": "lockfile", "finding_ids": ids, "status": "needs-human",
+                          "summary": evidence, "automated": False})
+    return {"findings": [f.to_dict() for f in findings], "fix_units": fix_units,
+            "scan": {"root": "fixture"}, "semantic_review": {"tasks": []}}
+
+
+def test_pr_body_stays_inside_the_github_limit():
+    """A real scan produced a 90 KB body and GitHub refused the pull request outright."""
+    from vulnlib import report
+
+    scan = _big_scan()
+    body = report.render_pr_body(scan, {"units": scan["fix_units"]}, repo="acme/app")
+
+    assert len(body) < 65_536, len(body)
+    assert "did not fit in a pull request body" in body
+    assert "## Summary" in body and "## Review checklist" in body
+    assert "## Scan provenance and limits" in body
+
+
+def test_pr_body_keeps_full_detail_when_it_fits():
+    from vulnlib import report
+
+    scan = _big_scan(units=2, per_unit=2, evidence="short evidence")
+    body = report.render_pr_body(scan, {"units": scan["fix_units"]}, repo="acme/app")
+
+    assert "did not fit" not in body
+    assert body.count("<details>") == 4
