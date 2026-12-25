@@ -339,9 +339,13 @@ def parse_go_mod(path: Path, root: Path) -> list[Package]:
             continue
         match = _GO_REQUIRE_RE.match(line)
         if match:
+            direct = not bool(match.group("indirect"))
             packages.append(
                 Package(name=match.group("name"), version=match.group("version"), ecosystem="Go",
-                        manifest=_rel(path, root), direct=not bool(match.group("indirect")))
+                        manifest=_rel(path, root), direct=direct,
+                        # A direct require line carries its own version, so it can be edited
+                        # the way a package.json pin is; indirect rows are go mod tidy's work.
+                        declared=match.group("version") if direct else None)
             )
     return packages
 
@@ -406,7 +410,7 @@ def parse_pom(path: Path, root: Path) -> list[Package]:
         version = dep.findtext(f"{_MAVEN_NS}version")
         if artifact and version and "${" not in version:
             packages.append(Package(name=f"{group}:{artifact}" if group else artifact, version=version,
-                                    ecosystem="Maven", manifest=_rel(path, root)))
+                                    ecosystem="Maven", manifest=_rel(path, root), declared=version))
     return packages
 
 
@@ -421,7 +425,7 @@ def parse_csproj(path: Path, root: Path) -> list[Package]:
         return []
     return [
         Package(name=m.group("name"), version=m.group("version"), ecosystem="NuGet",
-                manifest=_rel(path, root))
+                manifest=_rel(path, root), declared=m.group("version"))
         for m in _CSPROJ_RE.finditer(text)
         if "${" not in m.group("version")
     ]
@@ -491,14 +495,28 @@ def discover(root: Path) -> tuple[list[Package], dict[str, list[str]], list[str]
     declared = {(p.ecosystem, p.name.lower()): p for p in packages
                 if Path(p.manifest).name not in lock_names and p.direct and p.declared}
     kept: list[Package] = []
+    attached: set[tuple[str, str]] = set()
     for pkg in packages:
         if pkg.ecosystem in has_lock and Path(pkg.manifest).name not in lock_names:
             continue
-        source = declared.get((pkg.ecosystem, pkg.name.lower()))
+        key = (pkg.ecosystem, pkg.name.lower())
+        source = declared.get(key)
         if source is not None and constraints.satisfies(source.declared, pkg.version, pkg.ecosystem) is not False:
             pkg = replace(pkg, direct=True, declared=source.declared, declared_in=source.manifest)
+            attached.add(key)
         kept.append(pkg)
     packages = kept
+
+    # A declaration no lockfile entry satisfies means the lockfile is stale: the scan
+    # describes what is committed, not what the next install would produce.
+    stale = [source for key, source in sorted(declared.items()) if key not in attached]
+    if stale:
+        listed = ", ".join(f"{p.name} {p.declared}" for p in stale[:5])
+        more = f" and {len(stale) - 5} more" if len(stale) > 5 else ""
+        warnings.append(
+            f"{len(stale)} declaration(s) match no lockfile entry ({listed}{more}); run the package "
+            "manager and rescan, or the scan describes a version that will not be installed"
+        )
 
     floor_only = sum(1 for p in packages if p.declared and FLOOR_RE.match(p.declared.strip()))
     if floor_only and not has_lock:

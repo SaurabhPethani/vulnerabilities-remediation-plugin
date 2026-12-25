@@ -13,12 +13,18 @@ copy a declaration matches is edited through it.
 | --- | --- | --- |
 | npm | `package-lock.json` (v1-v3), `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `package.json` | Lockfiles give exact versions and direct/transitive split. `package.json` alone yields declared floors. |
 | PyPI | `requirements*.txt` (with `-r` includes), `poetry.lock`, `Pipfile.lock`, `uv.lock`, `pyproject.toml` | Poetry `^`/`~` ranges are read as their declared floor when no lockfile exists. |
-| Go | `go.mod` | `// indirect` marks transitive. `go.sum` is not needed. |
+| Go | `go.mod` | `// indirect` marks transitive. `go.sum` is not needed. A direct `require` line is edited in place (the `v` prefix is part of the line, not the version); run `go mod tidy` after. |
 | crates.io | `Cargo.lock` | `Cargo.toml` ranges are not read; run `cargo generate-lockfile` first. |
 | RubyGems | `Gemfile.lock` | `Gemfile` ranges are not read. |
 | Packagist | `composer.lock` | `composer.json` ranges are not read. |
-| Maven | `pom.xml` | Only literal `<version>`; property placeholders and BOM-managed versions are skipped. |
-| NuGet | `packages.lock.json`, `*.csproj` | `PackageReference` must carry a literal `Version`. |
+| Maven | `pom.xml` | Only literal `<version>`; property placeholders and BOM-managed versions are skipped. A literal version is edited in place. |
+| NuGet | `packages.lock.json`, `*.csproj` | `PackageReference` must carry a literal `Version`, which can be edited in place; rows from `packages.lock.json` need `dotnet restore`. |
+
+The rule for what is automated: a version written literally in a manifest (`package.json`, `requirements.txt`,
+`pyproject.toml`, `go.mod` require lines, `pom.xml`, `*.csproj`, `composer.json`, `Cargo.toml`) is edited in
+place. A version that only a lockfile decides (`Cargo.lock`, `Gemfile.lock`, `composer.lock`,
+`packages.lock.json`, and any range the manifest only floors) is left to the package manager and reported for a
+human, because a hand-edited lockfile carries checksums that will not match.
 
 Skipped by design: `node_modules`, `vendor`, `dist`, `build`, `.venv`, `target`, `site-packages`,
 generated code, minified bundles. A lockfile over 8 MB is ignored.

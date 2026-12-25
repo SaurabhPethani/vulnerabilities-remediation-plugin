@@ -515,3 +515,131 @@ def test_pr_body_keeps_full_detail_when_it_fits():
 
     assert "did not fit" not in body
     assert body.count("<details>") == 4
+
+
+def test_dependency_unit_comments_on_the_manifest_line_it_changed(tmp_path):
+    """The first real PR carried 0 inline comments: dependency findings have no file to anchor on."""
+    (tmp_path / "package.json").write_text(json.dumps({
+        "dependencies": {"next-auth": "5.0.0-beta.32", "react": "latest"},
+    }, indent=2))
+    scan = {"findings": [
+        {"id": "VR-0001", "severity": "high", "title": "Session token is not rotated",
+         "location": {}, "reviewer_focus": "Check that the beta line still honours the session callback."},
+        {"id": "VR-0002", "severity": "medium", "title": "Cookie parsing issue", "location": {}},
+    ]}
+    unit = {"id": "FIX-01", "status": "applied", "target_version": "5.0.0-beta.32",
+            "summary": "package.json: next-auth 5.0.0-beta.25 → 5.0.0-beta.32",
+            "change": ["package.json: next-auth 5.0.0-beta.25 → 5.0.0-beta.32"],
+            "finding_ids": ["VR-0001", "VR-0002"]}
+
+    comments = publish_pr.build_inline_comments(scan, {"units": [unit]}, {"package.json": [2, 3]}, tmp_path)
+
+    assert len(comments) == 1
+    comment = comments[0]
+    # line 2 is the "dependencies" brace; the comment belongs on the pin itself
+    assert (comment["path"], comment["line"], comment["side"]) == ("package.json", 3, "RIGHT")
+    assert "next-auth → 5.0.0-beta.32" in comment["body"]
+    assert "closes 2 advisories" in comment["body"]
+    assert "HIGH — Session token is not rotated" in comment["body"]
+    assert "`VR-0001`, `VR-0002`" in comment["body"]
+    assert "prerelease" in comment["body"]
+    assert "regenerate the lockfile" in comment["body"]
+
+
+def test_dependency_comment_reads_the_target_from_the_change_when_the_unit_omits_it(tmp_path):
+    (tmp_path / "package.json").write_text(json.dumps({"dependencies": {"next-auth": "5.0.0-beta.32"}}, indent=2))
+    scan = {"findings": [{"id": "VR-0001", "severity": "high", "title": "t", "location": {}}]}
+    unit = {"id": "FIX-01", "status": "applied", "target_version": None,
+            "change": ["package.json: next-auth 5.0.0-beta.25 → 5.0.0-beta.32"], "finding_ids": ["VR-0001"]}
+
+    comments = publish_pr.build_inline_comments(scan, {"units": [unit]}, {"package.json": [3]}, tmp_path)
+
+    assert comments and "**next-auth → 5.0.0-beta.32**" in comments[0]["body"], comments
+
+
+def test_dependency_comment_is_skipped_when_the_line_is_not_in_the_diff(tmp_path):
+    (tmp_path / "package.json").write_text('{"dependencies": {"react": "latest"}}')
+    scan = {"findings": [{"id": "VR-0001", "severity": "high", "title": "t", "location": {}}]}
+    unit = {"id": "FIX-01", "status": "applied", "target_version": "19.0.0",
+            "change": ["package.json: next-auth 5.0.0-beta.25 → 19.0.0"], "finding_ids": ["VR-0001"]}
+
+    assert publish_pr.build_inline_comments(scan, {"units": [unit]}, {"package.json": [1]}, tmp_path) == []
+
+
+def test_a_package_is_split_when_one_copy_is_editable_and_another_is_pinned():
+    """Mixing both in one unit made every postcss finding unfixable on a real repo."""
+    from vulnlib.models import Finding, Fix, Location
+
+    def dep(fid, version, strategy, target):
+        return Finding(id=fid, source="osv", kind="dependency", title=f"Advisory {fid}", severity="high",
+                       package="postcss", installed_version=version,
+                       location=Location(file="pnpm-lock.yaml"),
+                       fix=Fix(strategy=strategy, target_version=target, manifests=["pnpm-lock.yaml"]))
+
+    units = triage.build_fix_units([
+        dep("VR-0001", "8.5.1", "bump", "8.5.23"),
+        dep("VR-0002", "8.4.31", "lockfile", "8.5.23"),
+    ])
+
+    assert len(units) == 2
+    direct = [u for u in units if u.title == "Upgrade postcss to 8.5.23"]
+    locked = [u for u in units if u.title == "Update lockfile-pinned postcss to 8.5.23"]
+    assert direct and direct[0].automated is True
+    assert locked and locked[0].automated is False
+    assert direct[0].finding_ids == ["VR-0001"] and locked[0].finding_ids == ["VR-0002"]
+
+
+@pytest.mark.parametrize(
+    "manifest,body,name,ecosystem,installed,target,old_line,new_line",
+    [
+        ("go.mod", 'module smoke\n\ngo 1.20\n\nrequire github.com/gin-gonic/gin v1.6.0\n',
+         "github.com/gin-gonic/gin", "Go", "1.6.0", "1.9.1",
+         "require github.com/gin-gonic/gin v1.6.0", "require github.com/gin-gonic/gin v1.9.1"),
+        ("pom.xml", '<project><dependencies><dependency><groupId>org.apache.logging.log4j</groupId>'
+                    '<artifactId>log4j-core</artifactId><version>2.14.1</version></dependency>'
+                    '</dependencies></project>\n',
+         "org.apache.logging.log4j:log4j-core", "Maven", "2.14.1", "2.25.4",
+         "<version>2.14.1</version>", "<version>2.25.4</version>"),
+        ("smoke.csproj", '<Project><ItemGroup><PackageReference Include="Newtonsoft.Json" '
+                         'Version="12.0.1" /></ItemGroup></Project>\n',
+         "Newtonsoft.Json", "NuGet", "12.0.1", "13.0.1",
+         'Version="12.0.1"', 'Version="13.0.1"'),
+    ],
+)
+def test_a_literal_version_in_any_manifest_is_edited_in_place(
+    tmp_path, manifest, body, name, ecosystem, installed, target, old_line, new_line
+):
+    """go.mod, pom.xml and .csproj carry exact versions, so they can be edited like a package.json pin."""
+    (tmp_path / manifest).write_text(body)
+    plan = [{
+        "unit_id": "FU-001", "title": f"Upgrade {name} to {target}", "severity": "critical",
+        "strategy": "bump", "finding_ids": ["VR-0001"], "breaking_change_risk": "medium",
+        "status": "skipped", "summary": "", "change": [], "verification": [], "notes": "",
+        "_target": target,
+        "_edits": [{"manifest": manifest, "package": name, "ecosystem": ecosystem,
+                    "installed": installed, "target": target, "declared": installed}],
+    }]
+
+    remediate.apply_plan(plan, tmp_path)
+
+    unit = plan[0]
+    assert unit["status"] == "applied", unit["notes"]
+    text = (tmp_path / manifest).read_text()
+    assert old_line not in text and new_line in text
+    assert any(target in line for line in unit["change"])
+
+
+def test_go_mod_indirect_requires_are_not_editable(tmp_path):
+    """`go mod tidy` owns indirect rows; editing one by hand is undone on the next tidy."""
+    from vulnlib import parsers
+
+    (tmp_path / "go.mod").write_text(
+        "module smoke\n\nrequire (\n\tgithub.com/gin-gonic/gin v1.6.0\n"
+        "\tgolang.org/x/text v0.3.0 // indirect\n)\n"
+    )
+
+    found = {p.name: p for p in parsers.parse_go_mod(tmp_path / "go.mod", tmp_path)}
+
+    assert found["github.com/gin-gonic/gin"].declared == "1.6.0"
+    assert found["golang.org/x/text"].direct is False
+    assert found["golang.org/x/text"].declared is None

@@ -165,6 +165,18 @@ def edit_cargo_toml(path: Path, name: str, old: str, new: str, declared: str | N
     return True, f"Cargo.toml: {name} constraint updated to {new}"
 
 
+def edit_csproj(path: Path, name: str, old: str, new: str, declared: str | None) -> tuple[bool, str]:
+    text = path.read_text(encoding="utf-8")
+    pattern = re.compile(
+        rf'(<PackageReference\s+Include="{re.escape(name)}"[^>]*?Version="){re.escape(old)}(")', re.IGNORECASE
+    )
+    updated, count = pattern.subn(lambda m: f"{m.group(1)}{new}{m.group(2)}", text)
+    if not count:
+        return False, f"{path.name}: no PackageReference for {name} {old}"
+    path.write_text(updated, encoding="utf-8")
+    return True, f"{path.name}: {name} {old} → {new}"
+
+
 EDITORS = {
     "requirements.txt": edit_requirements,
     "pyproject.toml": edit_pyproject,
@@ -182,6 +194,8 @@ def _editor_for(manifest: str):
         return EDITORS[name]
     if name.startswith("requirements") and name.endswith(".txt"):
         return edit_requirements
+    if name.endswith(".csproj"):
+        return edit_csproj
     return None
 
 

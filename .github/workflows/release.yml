@@ -105,7 +105,10 @@ jobs:
       - name: Open a release pull request
         if: steps.decide.outputs.mode == 'open-pr'
         env:
-          GH_TOKEN: ${{ github.token }}
+          # GitHub only lets a workflow token open pull requests when a repository admin
+          # allows it. A fine-grained token stored as RELEASE_PR_TOKEN keeps releases
+          # automatic on repositories where that setting stays off.
+          GH_TOKEN: ${{ secrets.RELEASE_PR_TOKEN || github.token }}
         run: |
           set -euo pipefail
           VERSION="${{ steps.decide.outputs.version }}"
@@ -177,9 +180,12 @@ jobs:
             if printf '%s' "$OUTPUT" | grep -q "not permitted to create or approve pull requests"; then
               {
                 echo ""
-                echo "GitHub refuses to let a workflow token open pull requests here. Enable"
-                echo "*Settings -> Actions -> General -> Workflow permissions -> Allow GitHub Actions to create and approve pull requests*,"
-                echo "then re-run this workflow; it reuses the branch above."
+                echo "GitHub refuses to let a workflow token open pull requests here. Two ways out,"
+                echo "both of which let a re-run reuse the branch above:"
+                echo ""
+                echo "1. Store a token with pull request write access as the \`RELEASE_PR_TOKEN\` secret."
+                echo "   The workflow uses it for this step when it exists."
+                echo "2. Or enable *Settings -> Actions -> General -> Workflow permissions -> Allow GitHub Actions to create and approve pull requests*."
               } >> "$GITHUB_STEP_SUMMARY"
               echo "::error title=Release PR blocked::Workflow permissions forbid creating pull requests. See the job summary."
             else

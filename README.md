@@ -222,6 +222,12 @@ unzipped and re-verified so a broken package cannot ship.
 | main has commits that deserve a bump | `open-pr` | open `release/vX.Y.Z` with the bump, changelog entry and an `release` label |
 | neither | `none` | say so in the job summary and stop |
 
+Opening the release pull request is the one step that needs permission no workflow token has by
+default. Store a fine-grained token with pull request write access as the `RELEASE_PR_TOKEN` secret
+and the workflow uses it; otherwise a repository admin has to allow *Settings → Actions → General →
+Workflow permissions → Allow GitHub Actions to create and approve pull requests*. When neither is in
+place the run fails with the reason, leaves `release/vX.Y.Z` pushed, and links the compare page.
+
 The workflow never writes to `main`. The bump arrives the same way every other change does: as a
 reviewable pull request. Version levels come from the conventional commits merged since the last
 tag (`feat:` → minor, `fix:`/`perf:`/`security:` → patch, `!` or `BREAKING CHANGE` → major,

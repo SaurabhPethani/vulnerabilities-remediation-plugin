@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -70,22 +71,76 @@ class GitHub:
         return self._request("PATCH", path, payload)[1]
 
 
-def build_inline_comments(scan: dict, remediation: dict, added: dict[str, list[int]]) -> list[dict]:
+_CHANGE_LINE = re.compile(r"^(?P<path>[^:]+): (?P<name>\S+) (?P<old>\S+) → (?P<new>\S+)$")
+
+
+def _line_text(root, path: str, line: int) -> str:
+    try:
+        lines = (root / path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    return lines[line - 1] if 0 < line <= len(lines) else ""
+
+
+def _manifest_anchor(unit: dict, added: dict[str, list[int]], root) -> tuple[str, int, str, str] | None:
+    """Find the changed line in the manifest that a dependency unit edited."""
+    for entry in unit.get("change") or []:
+        match = _CHANGE_LINE.match(entry.strip())
+        if not match:
+            continue
+        path, name = match.group("path"), match.group("name")
+        for line in sorted(added.get(path) or []):
+            if name in _line_text(root, path, line):
+                return path, line, name, match.group("new")
+    return None
+
+
+def _dependency_comment(unit: dict, findings: dict, name: str, target: str) -> str:
+    ids = [findings[fid] for fid in unit.get("finding_ids", []) if fid in findings]
+    worst = max(ids, key=lambda f: {"critical": 4, "high": 3, "medium": 2, "low": 1}.get(f.get("severity"), 0),
+                default=None)
+    headline = f"**{name} → {target}** closes {len(ids)} advisor{'y' if len(ids) == 1 else 'ies'}"
+    if worst:
+        headline += f" (worst: {worst['severity'].upper()} — {worst['title']})"
+    ids_line = ", ".join(
+        filter(None, [f.get("id") and f"`{f['id']}`" for f in ids][:6])
+    )
+    questions = ["Confirm your test suite exercises this package after the upgrade."]
+    if "-" in target:
+        questions.insert(0, f"`{target}` is a prerelease: confirm the fix is in this prerelease line and not only in a later stable release.")
+    if worst and worst.get("reviewer_focus"):
+        questions.insert(0, worst["reviewer_focus"])
+    return "\n".join(
+        filter(None, [
+            headline,
+            "",
+            ids_line,
+            "",
+            f"**Change:** {unit.get('summary') or ''}".strip(),
+            "",
+            "**Reviewer questions:**",
+            *[f"- {q}" for q in questions],
+            "",
+            "_The declaration is edited here; regenerate the lockfile so the installed tree matches._",
+        ])
+    )
+
+
+def build_inline_comments(scan: dict, remediation: dict, added: dict[str, list[int]], root=None) -> list[dict]:
     findings = {f["id"]: f for f in scan.get("findings", [])}
     comments: list[dict] = []
     for unit in remediation.get("units", []):
         if unit.get("status") != "applied":
             continue
+        anchored = False
         for finding_id in unit.get("finding_ids", []):
             finding = findings.get(finding_id)
             if not finding:
                 continue
             path = (finding.get("location") or {}).get("file")
-            if not path or path not in added:
+            if not path or path not in added or not added[path]:
                 continue
-            line = min(added[path]) if added[path] else None
-            if not line:
-                continue
+            line = min(added[path])
             body = "\n".join(
                 filter(None, [
                     f"**{finding_id} · {finding['severity'].upper()} — {finding['title']}**",
@@ -97,7 +152,16 @@ def build_inline_comments(scan: dict, remediation: dict, added: dict[str, list[i
                 ])
             )
             comments.append({"path": path, "line": line, "side": "RIGHT", "body": body})
+            anchored = True
             break
+        if not anchored and root is not None:
+            # Dependency units have no source location; anchor on the manifest line they edited.
+            anchor = _manifest_anchor(unit, added, root)
+            if anchor:
+                path, line, name, new_version = anchor
+                target = unit.get("target_version") or new_version
+                comments.append({"path": path, "line": line, "side": "RIGHT",
+                                 "body": _dependency_comment(unit, findings, name, target)})
         if len(comments) >= MAX_INLINE:
             break
     return comments
@@ -184,7 +248,7 @@ def main(argv: list[str] | None = None) -> int:
         added = gitops.worktree_changed_lines(root) if dirty else gitops.changed_lines(root, base, head)
     else:
         added = {}
-    comments = build_inline_comments(scan, remediation, added) if args.inline else []
+    comments = build_inline_comments(scan, remediation, added, root) if args.inline else []
 
     payload = {"title": title, "head": head, "base": base, "body": body,
                "draft": args.draft, "maintainer_can_modify": False}
