@@ -112,7 +112,12 @@ diff:
   (`file:line`, the query, the sink), why it matters, what changed, the risk of the change, how to
   verify it, and **the one question the reviewer must answer**.
 - **Left for a human**: transitive lockfile updates, major upgrades, secrets needing rotation,
-  auth/crypto logic — each with the reason and the next step.
+  auth/crypto logic — each with the reason and the next step. Lockfile units that share a manifest
+  are shown as the one decision they are ("Refresh `pnpm-lock.yaml`: 12 packages, 108 advisories")
+  rather than twelve separate tasks.
+- **A body you can finish**: it degrades detail to stay under ~18k characters, because a body past
+  that is a body that gets rubber-stamped. Space goes to what this PR changed first, then by
+  severity; the full evidence stays in the scan report.
 - **How to verify**: runnable commands, not "run the tests".
 - **Review checklist** and **provenance/limits**: scan date, data source, model, and what the scan
   cannot see.
