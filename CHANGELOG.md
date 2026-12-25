@@ -5,6 +5,23 @@ All notable changes to this plugin are documented here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries are generated
 by `tools/plugin_release.py` from conventional commits when a pull request lands on `main`.
 
+## [1.2.0] - 2026-12-25
+
+### Added
+
+- Edit go.mod, pom.xml and .csproj pins in place
+- Comment on the manifest line a dependency fix changed
+
+### Fixed
+
+- Split a package's editable and lockfile-pinned copies
+
+### Changed
+
+- Let a stored token open the release PR
+
+[1.2.0]: https://github.com/SaurabhPethani/vulnerabilities-remediation-plugin/releases/tag/v1.2.0
+
 ## [1.1.2] - 2026-12-25
 
 ### Fixed
