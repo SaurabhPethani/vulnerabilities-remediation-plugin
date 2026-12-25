@@ -15,7 +15,7 @@ It never merges. It never rotates a secret. It never hides a finding.
 
 ```
 scan ─────────────► reason ──────────► fix ──────────► verify ─────────► publish
-OSV advisories      model review of    exact version    repo's own       draft PR + inline
+OSV advisories      model review of    pin and floor    repo's own       draft PR + inline
 lockfile parsers    the code against   bumps, minimal   tests/build,     comments, labels,
 static rules        the frontier       patches, tests   revert on fail   reviewer questions
 secrets scan        catalogue
@@ -170,8 +170,9 @@ patch that still needs review.
 
 - **New detection rule**: add an entry to `skills/vuln-remediation/scripts/vulnlib/rules/patterns.json`
   or `secrets.json`. Tests assert the fixture rules fire and that safe look-alikes do not.
-- **New ecosystem**: add a parser in `vulnlib/parsers.py` and a fixture test. Set `declared` only
-  when the file you can edit holds the exact version.
+- **New ecosystem**: add a parser in `vulnlib/parsers.py` and a fixture test. Set `declared` to the
+  constraint as written in the file, so `vulnlib/constraints.py` can raise its floor without
+  touching the other bounds.
 - **New vulnerability class**: add a section to `references/vuln-catalog.md` with look-fors,
   evidence, fix, and false-positive traps. This is the file to update after each model release.
 - **Different code host**: `publish_pr.py` talks to the GitHub REST API. The git layer in

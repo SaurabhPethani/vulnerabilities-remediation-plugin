@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Apply the deterministic part of the remediation.
 
-Only exact version constraints in manifests this tool understands are edited.
+Version constraints in manifests this tool understands are edited: an exact pin, or the
+floor of a range, raised only when the new version still satisfies the rest of the range.
 Everything a model has to reason about - code paths, lockfile resolution,
 credential rotation - is reported as ``needs-human`` with a concrete next
 step, because a wrong "fix" is worse than an unfixed finding.
@@ -24,7 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from vulnlib import report  # noqa: E402
+from vulnlib import constraints, report  # noqa: E402
 from vulnlib.models import SEVERITY_RANK  # noqa: E402
 from vulnlib.versions import bump_kind  # noqa: E402
 
@@ -36,6 +37,14 @@ class ApplyError(RuntimeError):
     pass
 
 
+class Refusal(ApplyError):
+    """The change is deliberately declined, and a human has to decide.
+
+    Distinct from a failure so the report says "needs a human" rather than
+    "broken", which is the difference between a work item and a bug.
+    """
+
+
 def _safe_path(root: Path, relative: str) -> Path:
     path = (root / relative).resolve()
     if root.resolve() not in path.parents and path != root.resolve():
@@ -43,19 +52,12 @@ def _safe_path(root: Path, relative: str) -> Path:
     return path
 
 
-def _replace_declared_version(declared: str, old: str, new: str) -> str:
-    """Keep the range operator, replace only the version it pins."""
-    if declared.strip() == old:
-        return new
-    if declared.strip().startswith("=="):
-        return f"=={new}"
-    match = re.match(r"^(\s*(?:===|==|>=|<=|~=|~>|!=|>|<|\^|~)?\s*)(.*)$", declared)
-    if not match:
-        return new
-    operator, rest = match.group(1), match.group(2)
-    if rest.startswith("*") or "||" in rest or " - " in rest:
-        return f"{operator}{new}"
-    return f"{operator}{new}" if operator.strip() else new
+def _replace_declared_version(declared: str, old: str, new: str, ecosystem: str = "") -> str:
+    """Raise the constraint's floor, preserving the bounds it also declares."""
+    updated, reason = constraints.raise_floor(declared, old, new, ecosystem)
+    if updated is None:
+        raise Refusal(reason)
+    return updated
 
 
 # --------------------------------------------------------------------------
@@ -65,20 +67,25 @@ def _replace_declared_version(declared: str, old: str, new: str) -> str:
 def edit_requirements(path: Path, name: str, old: str, new: str, declared: str | None) -> tuple[bool, str]:
     text = path.read_text(encoding="utf-8")
     pattern = re.compile(
-        rf"^(?P<pre>\s*{re.escape(name)}\s*(?:\[[^\]]*\])?\s*)(?P<spec>==\s*{re.escape(old)})(?P<post>.*)$",
+        rf"^(?P<pre>\s*{re.escape(name)}\s*(?:\[[^\]]*\])?\s*)(?P<spec>[^#\s;]+)",
         re.MULTILINE,
     )
-    updated, count = pattern.subn(lambda m: f"{m.group('pre')}=={new}{m.group('post')}", text)
-    if not count:
-        return False, f"{path.name}: no exact pin for {name}=={old}"
+    match = pattern.search(text)
+    if not match:
+        return False, f"{path.name}: {name} is not declared here"
+    spec = match.group("spec")
+    updated_spec, reason = constraints.raise_floor(spec, old, new, "PyPI")
+    if updated_spec is None:
+        raise Refusal(f"{path.name}: {name}{spec}: {reason}")
+    updated = text[: match.start("spec")] + updated_spec + text[match.end("spec"):]
     path.write_text(updated, encoding="utf-8")
-    return True, f"{path.name}: {name}=={old} → =={new}"
+    return True, f"{path.name}: {name}{spec} → {name}{updated_spec}"
 
 
 def edit_pyproject(path: Path, name: str, old: str, new: str, declared: str | None) -> tuple[bool, str]:
     text = path.read_text(encoding="utf-8")
     spec = declared or old
-    target_spec = _replace_declared_version(spec, old, new)
+    target_spec = _replace_declared_version(spec, old, new, "PyPI")
     replacement = f'"{name}{target_spec}"'
     if f'"{name}{spec}"' in text:
         updated = text.replace(f'"{name}{spec}"', replacement, 1)
@@ -103,7 +110,8 @@ def edit_package_json(path: Path, name: str, old: str, new: str, declared: str |
     if holder is None:
         return False, f"{path.name}: {name} is not a direct dependency"
     current = str(data[holder][name])
-    target_spec = _replace_declared_version(current, old, new)
+    ecosystem = "Packagist" if path.name == "composer.json" else "npm"
+    target_spec = _replace_declared_version(current, old, new, ecosystem)
     pattern = re.compile(
         rf'("{re.escape(name)}"\s*:\s*)"{re.escape(current)}"'
     )
@@ -146,7 +154,10 @@ def edit_pom(path: Path, name: str, old: str, new: str, declared: str | None) ->
 def edit_cargo_toml(path: Path, name: str, old: str, new: str, declared: str | None) -> tuple[bool, str]:
     text = path.read_text(encoding="utf-8")
     pattern = re.compile(rf'^(\s*{re.escape(name)}\s*=\s*")([^"]+)(")', re.MULTILINE)
-    updated, count = pattern.subn(lambda m: f'{m.group(1)}{_replace_declared_version(m.group(2), old, new)}{m.group(3)}', text)
+    updated, count = pattern.subn(
+        lambda m: f"{m.group(1)}{_replace_declared_version(m.group(2), old, new, 'crates.io')}{m.group(3)}",
+        text,
+    )
     if not count:
         return False, f"Cargo.toml: no editable dependency entry for {name}"
     tomllib.loads(updated)
@@ -238,6 +249,7 @@ def build_plan(scan: dict, unit_ids: list[str] | None, min_severity: str, allow_
             )
             plan.append(entry)
             continue
+        entry["_target"] = target
         entry["_edits"] = [{
             "manifest": manifest,
             "package": first["package"],
@@ -260,6 +272,7 @@ def apply_plan(plan: list[dict], root: Path) -> None:
             continue
         changes: list[str] = []
         failures: list[str] = []
+        refusals: list[str] = []
         seen: set[tuple] = set()
         for edit in entry["_edits"]:
             key = (edit["manifest"], edit["package"], edit["target"])
@@ -275,6 +288,9 @@ def apply_plan(plan: list[dict], root: Path) -> None:
                 changed, description = editor(
                     path, edit["package"], edit["installed"], edit["target"], edit["declared"]
                 )
+            except Refusal as exc:
+                refusals.append(f"{edit['manifest']}: {exc}")
+                continue
             except (ApplyError, OSError, json.JSONDecodeError, tomllib.TOMLDecodeError) as exc:
                 failures.append(f"{edit['manifest']}: {exc}")
                 continue
@@ -292,6 +308,17 @@ def apply_plan(plan: list[dict], root: Path) -> None:
             ]
             if failures:
                 entry["notes"] = "Partially applied: " + "; ".join(failures)
+            if refusals:
+                entry["notes"] = "; ".join([entry["notes"], "Needs a human: " + "; ".join(refusals)]).strip("; ")
+        elif refusals:
+            entry["status"] = "needs-human"
+            entry["notes"] = "; ".join(refusals)
+            entry["verification"] = [
+                f"Rewrite the constraint so it requires {entry.get('_target') or 'the fixed version'} or newer, "
+                "keeping the bounds the manifest already sets.",
+                "Run the test suite that covers the code using this package.",
+                "Re-run the scanner and confirm the finding is gone.",
+            ]
         else:
             entry["status"] = "failed"
             entry["notes"] = "; ".join(failures) or "No edit was possible."

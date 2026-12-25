@@ -120,7 +120,8 @@ Semantic finding shape:
 ### 3. Decide what to fix
 
 Apply `references/triage-policy.md`. In short: fix `critical` and `high` when the fix is
-deterministic (exact pin bump) or you have read the code and the change is small; report the rest
+deterministic (an exact pin, or a raised floor that keeps the range's ceiling) or you have read the
+code and the change is small; report the rest
 with a recommendation. Never let a big PR hide a small, safe fix.
 
 ### 4. Remediate
@@ -133,8 +134,9 @@ python3 "$SKILL_DIR/scripts/remediate.py" \
   --run-tests "<the repository's test command, if it has one>"
 ```
 
-This raises exact version pins, refuses major jumps, and reverts everything if the test command
-fails. Then handle each `needs-human` unit yourself:
+This raises exact pins and declared floors, refuses major jumps, refuses to widen a range (a target
+the ceiling excludes becomes `needs-human` rather than a silent `>=ceiling`), and reverts
+everything if the test command fails. Then handle each `needs-human` unit yourself:
 
 - Read the flagged code and its callers before editing.
 - Make the smallest change that removes the sink; keep the diff readable.
