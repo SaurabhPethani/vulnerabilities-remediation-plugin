@@ -1,0 +1,414 @@
+{
+  "version": 1,
+  "description": "High-precision static rules. Each rule is a seed for review, not a verdict: the agent must confirm an attack path before a fix is proposed. Add org-specific rules here.",
+  "rules": [
+    {
+      "id": "PY-001",
+      "title": "Untrusted data passed to pickle deserialization",
+      "severity": "high",
+      "cwe": [
+        "CWE-502"
+      ],
+      "languages": [
+        "python"
+      ],
+      "regex": "\\bpickle\\.loads?\\s*\\(",
+      "message": "pickle executes arbitrary bytecode while loading. If the input can be influenced by a user, a peer service or a queue, this is remote code execution.",
+      "fix": "Replace pickle with a data-only format (JSON, msgpack) or a restricted unpickler with an explicit class allowlist. If pickle is unavoidable, verify an HMAC signature before loading.",
+      "tags": [
+        "deserialization",
+        "rce"
+      ]
+    },
+    {
+      "id": "PY-002",
+      "title": "yaml.load without a safe loader",
+      "severity": "high",
+      "cwe": [
+        "CWE-502"
+      ],
+      "languages": [
+        "python"
+      ],
+      "regex": "\\byaml\\.load\\s*\\(",
+      "negative_regex": "Loader\\s*=|safe_load",
+      "message": "The default YAML loader resolves arbitrary Python tags, which is code execution on untrusted documents.",
+      "fix": "Use yaml.safe_load(), or yaml.load(..., Loader=yaml.SafeLoader) when custom constructors are not required.",
+      "tags": [
+        "deserialization"
+      ]
+    },
+    {
+      "id": "PY-003",
+      "title": "Shell command built with shell=True",
+      "severity": "high",
+      "cwe": [
+        "CWE-78"
+      ],
+      "languages": [
+        "python"
+      ],
+      "regex": "subprocess\\.(?:run|call|Popen|check_output|check_call)\\s*\\([^)]*shell\\s*=\\s*True",
+      "message": "shell=True hands the string to /bin/sh. Any interpolated value becomes shell syntax.",
+      "fix": "Pass an argument list to subprocess with shell=False, and validate arguments against an allowlist.",
+      "tags": [
+        "command-injection"
+      ]
+    },
+    {
+      "id": "PY-004",
+      "title": "os.system / os.popen execution",
+      "severity": "medium",
+      "cwe": [
+        "CWE-78"
+      ],
+      "languages": [
+        "python"
+      ],
+      "regex": "\\bos\\.(?:system|popen)\\s*\\(",
+      "message": "os.system cannot separate code from arguments. Interpolated input becomes shell metacharacters.",
+      "fix": "Use subprocess.run([...], check=True) with a list of arguments and no shell.",
+      "tags": [
+        "command-injection"
+      ]
+    },
+    {
+      "id": "PY-005",
+      "title": "eval/exec on a runtime value",
+      "severity": "high",
+      "cwe": [
+        "CWE-95"
+      ],
+      "languages": [
+        "python"
+      ],
+      "regex": "(?<![\\w.])(?:eval|exec)\\s*\\(",
+      "negative_regex": "literal_eval|#\\s*nosec",
+      "message": "eval/exec compiles a string into code. A model response, config value or request field reaching this call is code execution.",
+      "fix": "Parse data with json.loads, ast.literal_eval or an explicit parser. Never evaluate model or user output.",
+      "tags": [
+        "code-injection",
+        "llm"
+      ]
+    },
+    {
+      "id": "PY-006",
+      "title": "TLS certificate verification disabled",
+      "severity": "high",
+      "cwe": [
+        "CWE-295"
+      ],
+      "languages": [
+        "python"
+      ],
+      "regex": "verify\\s*=\\s*False",
+      "message": "Disabling verification makes every HTTPS call interceptable by anyone on the network path.",
+      "fix": "Remove verify=False and fix the trust store instead (certifi, corporate CA bundle via REQUESTS_CA_BUNDLE).",
+      "tags": [
+        "tls",
+        "mitm"
+      ]
+    },
+    {
+      "id": "PY-007",
+      "title": "Debug mode enabled in a server entrypoint",
+      "severity": "medium",
+      "cwe": [
+        "CWE-489"
+      ],
+      "languages": [
+        "python"
+      ],
+      "regex": "\\.run\\s*\\([^)]*debug\\s*=\\s*True",
+      "message": "The debugger exposes an interactive console and stack traces. It must never be reachable outside development.",
+      "fix": "Read debug from an environment variable that defaults to false, and keep the debugger bound to localhost.",
+      "tags": [
+        "misconfiguration"
+      ]
+    },
+    {
+      "id": "PY-008",
+      "title": "SQL statement assembled from strings",
+      "severity": "high",
+      "cwe": [
+        "CWE-89"
+      ],
+      "languages": [
+        "python"
+      ],
+      "regex": "(?:execute|executemany)\\s*\\(\\s*(?:f[\"']|[\"'][^\"']*[\"']\\s*[%+]|[\"'][^\"']*[\"']\\.format)",
+      "message": "Query text built with f-strings, % or concatenation cannot distinguish data from SQL.",
+      "fix": "Use driver parameter binding: cursor.execute('... WHERE id = %s', (user_id,)).",
+      "tags": [
+        "sqli"
+      ]
+    },
+    {
+      "id": "PY-009",
+      "title": "Weak digest algorithm",
+      "severity": "low",
+      "cwe": [
+        "CWE-328"
+      ],
+      "languages": [
+        "python"
+      ],
+      "regex": "hashlib\\.(?:md5|sha1)\\s*\\(",
+      "message": "MD5/SHA-1 are collision-broken. Acceptable for non-security checksums, not for integrity, signatures or password storage.",
+      "fix": "Use SHA-256+ for integrity and a password KDF (argon2, bcrypt, scrypt, pbkdf2_hmac) for credentials.",
+      "tags": [
+        "crypto"
+      ]
+    },
+    {
+      "id": "PY-010",
+      "title": "Predictable temporary file name",
+      "severity": "medium",
+      "cwe": [
+        "CWE-377"
+      ],
+      "languages": [
+        "python"
+      ],
+      "regex": "tempfile\\.mktemp\\s*\\(",
+      "message": "mktemp returns a name, not an open handle. Another process can create the file first and win the race.",
+      "fix": "Use tempfile.NamedTemporaryFile / TemporaryDirectory, which create the file atomically.",
+      "tags": [
+        "race-condition"
+      ]
+    },
+    {
+      "id": "JS-001",
+      "title": "Shell execution via child_process",
+      "severity": "high",
+      "cwe": [
+        "CWE-78"
+      ],
+      "languages": [
+        "javascript"
+      ],
+      "regex": "(?:child_process(?:\\.|\\s*\\)\\s*\\.)|\\b)(?:exec|execSync)\\s*\\(",
+      "message": "exec/execSync pass the command through a shell. Interpolated request data becomes shell syntax.",
+      "fix": "Use execFile/spawn with an argument array, and validate the arguments.",
+      "tags": [
+        "command-injection"
+      ]
+    },
+    {
+      "id": "JS-002",
+      "title": "eval() on a runtime value",
+      "severity": "high",
+      "cwe": [
+        "CWE-95"
+      ],
+      "languages": [
+        "javascript"
+      ],
+      "regex": "(?<![\\w.])eval\\s*\\(",
+      "negative_regex": "//\\s*nosec",
+      "message": "eval compiles strings into code in the current scope. Model output or request data here is code execution.",
+      "fix": "Use JSON.parse for data, and an explicit dispatch table instead of evaluating expressions.",
+      "tags": [
+        "code-injection",
+        "llm"
+      ]
+    },
+    {
+      "id": "JS-003",
+      "title": "new Function() constructed from data",
+      "severity": "medium",
+      "cwe": [
+        "CWE-95"
+      ],
+      "languages": [
+        "javascript"
+      ],
+      "regex": "new\\s+Function\\s*\\(",
+      "message": "new Function is eval with a different name and bypasses CSP less obviously.",
+      "fix": "Replace the dynamic function with a lookup table or a parser.",
+      "tags": [
+        "code-injection"
+      ]
+    },
+    {
+      "id": "JS-004",
+      "title": "vm module used with untrusted source",
+      "severity": "high",
+      "cwe": [
+        "CWE-94"
+      ],
+      "languages": [
+        "javascript"
+      ],
+      "regex": "vm\\.(?:runInNewContext|runInThisContext|runInContext|compileFunction)\\s*\\(",
+      "message": "node:vm is not a security boundary. Escapes from the sandbox are well documented.",
+      "fix": "Run untrusted code in a separate process or container with no credentials, or use an isolated runtime.",
+      "tags": [
+        "sandbox-escape"
+      ]
+    },
+    {
+      "id": "JS-005",
+      "title": "JWT decoded without signature verification",
+      "severity": "medium",
+      "cwe": [
+        "CWE-347"
+      ],
+      "languages": [
+        "javascript"
+      ],
+      "regex": "(?:jwt|jose)\\.decode\\s*\\(",
+      "negative_regex": "verify",
+      "message": "decode() only base64-decodes the token. Claims from it are attacker-controlled unless verify() has already run.",
+      "fix": "Use jwt.verify(token, key, {algorithms: ['RS256']}) and check the algorithm explicitly.",
+      "tags": [
+        "auth"
+      ]
+    },
+    {
+      "id": "JS-006",
+      "title": "dangerouslySetInnerHTML sink",
+      "severity": "medium",
+      "cwe": [
+        "CWE-79"
+      ],
+      "languages": [
+        "javascript"
+      ],
+      "regex": "dangerouslySetInnerHTML",
+      "message": "This is a raw HTML sink. Any user or model-generated string that reaches it is stored XSS.",
+      "fix": "Render text instead, or sanitise with DOMPurify and keep a strict CSP.",
+      "tags": [
+        "xss"
+      ]
+    },
+    {
+      "id": "JS-007",
+      "title": "TLS verification disabled",
+      "severity": "high",
+      "cwe": [
+        "CWE-295"
+      ],
+      "languages": [
+        "javascript"
+      ],
+      "regex": "rejectUnauthorized\\s*:\\s*false",
+      "message": "TLS verification is off for this connection, so any on-path attacker can impersonate the peer.",
+      "fix": "Remove the flag and supply the correct CA instead.",
+      "tags": [
+        "tls",
+        "mitm"
+      ]
+    },
+    {
+      "id": "JS-008",
+      "title": "Weak digest algorithm",
+      "severity": "low",
+      "cwe": [
+        "CWE-328"
+      ],
+      "languages": [
+        "javascript"
+      ],
+      "regex": "createHash\\s*\\(\\s*[\"'](?:md5|sha1)[\"']",
+      "message": "MD5/SHA-1 must not be used for integrity or password hashing.",
+      "fix": "Use createHash('sha256') for integrity and scrypt/argon2 for passwords.",
+      "tags": [
+        "crypto"
+      ]
+    },
+    {
+      "id": "JS-009",
+      "title": "SQL statement assembled with a template literal",
+      "severity": "high",
+      "cwe": [
+        "CWE-89"
+      ],
+      "languages": [
+        "javascript"
+      ],
+      "regex": "(?:query|execute)\\s*\\(\\s*`[^`]*\\$\\{",
+      "message": "Interpolating values into SQL text is injection unless every value is impossible to control.",
+      "fix": "Use parameterised queries: db.query('SELECT ... WHERE id = $1', [id]).",
+      "tags": [
+        "sqli"
+      ]
+    },
+    {
+      "id": "AI-001",
+      "title": "User input concatenated into a system prompt",
+      "severity": "medium",
+      "cwe": [
+        "CWE-1426"
+      ],
+      "languages": [
+        "python",
+        "javascript"
+      ],
+      "regex": "(?i)(?:system_prompt|systemprompt|prompt|messages?)\\s*[:=][^\\n]*(?:\\+\\s*(?:user|input|request|query|message|content|body)|f[\"'][^\"']*\\{[^}]*(?:user|input|request|query|message|content))",
+      "message": "Placing untrusted text inside the instruction channel lets it override the instructions (prompt injection).",
+      "fix": "Keep instructions static and put untrusted text in a user-role message with explicit delimiters; treat model output as untrusted.",
+      "tags": [
+        "llm",
+        "prompt-injection"
+      ]
+    },
+    {
+      "id": "AI-002",
+      "title": "MCP server launched through an unpinned npx package",
+      "severity": "medium",
+      "cwe": [
+        "CWE-1357"
+      ],
+      "languages": [
+        "json",
+        "yaml"
+      ],
+      "regex": "npx\\s+-y\\s+[@\\w]",
+      "message": "npx -y fetches and runs whatever the registry serves at call time; a compromised release executes with the agent's credentials.",
+      "fix": "Pin the server version (package@1.2.3), install it in the image, and update deliberately.",
+      "tags": [
+        "supply-chain",
+        "mcp"
+      ]
+    },
+    {
+      "id": "CI-001",
+      "title": "GitHub Actions workflow uses a mutable ref",
+      "severity": "medium",
+      "cwe": [
+        "CWE-1357"
+      ],
+      "languages": [
+        "yaml"
+      ],
+      "path_regex": "(^|/)\\.github/workflows/[^/]+\\.ya?ml$",
+      "regex": "^\\s*(?:-\\s*)?uses:\\s*[\\w.-]+/[\\w.-]+@(?:main|master|v?\\d+)\\s*$",
+      "message": "Tags and branches move. A compromised or retargeted action runs with your repository token.",
+      "fix": "Pin the action to a full commit SHA and let Dependabot bump it.",
+      "tags": [
+        "supply-chain",
+        "ci"
+      ]
+    },
+    {
+      "id": "SH-001",
+      "title": "Remote script piped into a shell",
+      "severity": "medium",
+      "cwe": [
+        "CWE-494"
+      ],
+      "languages": [
+        "shell",
+        "yaml",
+        "dockerfile"
+      ],
+      "regex": "(?:curl|wget)[^\\n|]*\\|\\s*(?:sudo\\s+)?(?:ba)?sh",
+      "message": "The executed bytes are whatever the server returns at that moment; nothing is verified.",
+      "fix": "Download, verify a published checksum or signature, then execute.",
+      "tags": [
+        "supply-chain"
+      ]
+    }
+  ]
+}
