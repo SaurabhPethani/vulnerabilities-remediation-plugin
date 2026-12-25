@@ -546,6 +546,17 @@ def test_dependency_unit_comments_on_the_manifest_line_it_changed(tmp_path):
     assert "regenerate the lockfile" in comment["body"]
 
 
+def test_dependency_comment_reads_the_target_from_the_change_when_the_unit_omits_it(tmp_path):
+    (tmp_path / "package.json").write_text(json.dumps({"dependencies": {"next-auth": "5.0.0-beta.32"}}, indent=2))
+    scan = {"findings": [{"id": "VR-0001", "severity": "high", "title": "t", "location": {}}]}
+    unit = {"id": "FIX-01", "status": "applied", "target_version": None,
+            "change": ["package.json: next-auth 5.0.0-beta.25 → 5.0.0-beta.32"], "finding_ids": ["VR-0001"]}
+
+    comments = publish_pr.build_inline_comments(scan, {"units": [unit]}, {"package.json": [3]}, tmp_path)
+
+    assert comments and "**next-auth → 5.0.0-beta.32**" in comments[0]["body"], comments
+
+
 def test_dependency_comment_is_skipped_when_the_line_is_not_in_the_diff(tmp_path):
     (tmp_path / "package.json").write_text('{"dependencies": {"react": "latest"}}')
     scan = {"findings": [{"id": "VR-0001", "severity": "high", "title": "t", "location": {}}]}
@@ -553,3 +564,26 @@ def test_dependency_comment_is_skipped_when_the_line_is_not_in_the_diff(tmp_path
             "change": ["package.json: next-auth 5.0.0-beta.25 → 19.0.0"], "finding_ids": ["VR-0001"]}
 
     assert publish_pr.build_inline_comments(scan, {"units": [unit]}, {"package.json": [1]}, tmp_path) == []
+
+
+def test_a_package_is_split_when_one_copy_is_editable_and_another_is_pinned():
+    """Mixing both in one unit made every postcss finding unfixable on a real repo."""
+    from vulnlib.models import Finding, Fix, Location
+
+    def dep(fid, version, strategy, target):
+        return Finding(id=fid, source="osv", kind="dependency", title=f"Advisory {fid}", severity="high",
+                       package="postcss", installed_version=version,
+                       location=Location(file="pnpm-lock.yaml"),
+                       fix=Fix(strategy=strategy, target_version=target, manifests=["pnpm-lock.yaml"]))
+
+    units = triage.build_fix_units([
+        dep("VR-0001", "8.5.1", "bump", "8.5.23"),
+        dep("VR-0002", "8.4.31", "lockfile", "8.5.23"),
+    ])
+
+    assert len(units) == 2
+    direct = [u for u in units if u.title == "Upgrade postcss to 8.5.23"]
+    locked = [u for u in units if u.title == "Update lockfile-pinned postcss to 8.5.23"]
+    assert direct and direct[0].automated is True
+    assert locked and locked[0].automated is False
+    assert direct[0].finding_ids == ["VR-0001"] and locked[0].finding_ids == ["VR-0002"]

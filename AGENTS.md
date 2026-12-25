@@ -80,6 +80,12 @@ There is no build step and no runtime dependency beyond the Python 3.11+ standar
   lockfile names to `lock_names` or versions will double-report. The declaration is carried onto the
   surviving row (`declared`, `declared_in`) only when `constraints.satisfies(declared, version)` is
   not False — never assume a lockfile row is the copy a manifest declares.
+- `vulnscan` writes the fix units into `findings.json`; `remediate` and `publish_pr` consume them.
+  Changing how units are grouped only takes effect on a fresh scan - reusing an old scan silently
+  reproduces the old grouping.
+- Dependency units are grouped by package *and* by whether the copy is editable (`bump`) or
+  lockfile-pinned (`lockfile`). Grouping them together makes a package unfixable whenever one
+  transitive copy is also vulnerable, which is what happened to postcss on a real repository.
 - Pull request bodies are budgeted (`report.PR_BODY_LIMIT`) because GitHub rejects anything over
   65,536 characters; a real 124-finding scan rendered 90 KB and the PR could not be created at all.
   `publish_pr` truncates as a last resort, and validates `--base` against the repository's default.

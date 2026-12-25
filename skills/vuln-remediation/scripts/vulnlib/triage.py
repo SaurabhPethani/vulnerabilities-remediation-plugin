@@ -244,7 +244,10 @@ def build_fix_units(findings: list[Finding]) -> list[FixUnit]:
         if finding.severity in ("info",) and finding.source != "osv":
             continue
         if finding.kind == "dependency":
-            groups[("dependency", finding.ecosystem, (finding.package or "").lower())].append(finding)
+            # Editable declarations and lockfile-pinned copies need different actions, so they
+            # cannot share a unit: one mixed unit makes the whole package unfixable.
+            flavour = "direct" if finding.fix.strategy == "bump" else "locked"
+            groups[("dependency", finding.ecosystem, (finding.package or "").lower(), flavour)].append(finding)
         elif finding.kind == "secret":
             groups[("secret", finding.location.file if finding.location else "", finding.rule_id)].append(finding)
         else:
@@ -259,11 +262,19 @@ def build_fix_units(findings: list[Finding]) -> list[FixUnit]:
             strategies = {m.fix.strategy for m in members}
             strategy = "bump" if strategies == {"bump"} else ("lockfile" if "lockfile" in strategies else "manual")
             risk = max((m.fix.breaking_change_risk for m in members), key=lambda r: {"low": 0, "medium": 1, "high": 2}.get(r, 1))
-            title = f"Upgrade {members[0].package} to {target or 'a fixed release'}"
-            summary = (
-                f"One version bump resolves {len(members)} advisor{'y' if len(members) == 1 else 'ies'} for "
-                f"{members[0].package} ({members[0].installed_version} → {target or 'unknown'})."
-            )
+            if key[3] == "locked":
+                title = f"Update lockfile-pinned {members[0].package} to {target or 'a fixed release'}"
+                summary = (
+                    f"One lockfile refresh resolves {len(members)} advisor{'y' if len(members) == 1 else 'ies'} "
+                    f"for {members[0].package} copies the lockfile pins ({members[0].installed_version} → "
+                    f"{target or 'unknown'}); the copy a manifest declares is handled separately."
+                )
+            else:
+                title = f"Upgrade {members[0].package} to {target or 'a fixed release'}"
+                summary = (
+                    f"One version bump resolves {len(members)} advisor{'y' if len(members) == 1 else 'ies'} for "
+                    f"{members[0].package} ({members[0].installed_version} → {target or 'unknown'})."
+                )
             automated = strategy == "bump"
         elif key[0] == "secret":
             strategy, risk, automated = "rotate-secret", "medium", False

@@ -82,7 +82,7 @@ def _line_text(root, path: str, line: int) -> str:
     return lines[line - 1] if 0 < line <= len(lines) else ""
 
 
-def _manifest_anchor(unit: dict, added: dict[str, list[int]], root) -> tuple[str, int, str] | None:
+def _manifest_anchor(unit: dict, added: dict[str, list[int]], root) -> tuple[str, int, str, str] | None:
     """Find the changed line in the manifest that a dependency unit edited."""
     for entry in unit.get("change") or []:
         match = _CHANGE_LINE.match(entry.strip())
@@ -90,8 +90,8 @@ def _manifest_anchor(unit: dict, added: dict[str, list[int]], root) -> tuple[str
             continue
         path, name = match.group("path"), match.group("name")
         for line in sorted(added.get(path) or []):
-            if name in _line_text(root, path, line) or f'"{name}"' in _line_text(root, path, line):
-                return path, line, name
+            if name in _line_text(root, path, line):
+                return path, line, name, match.group("new")
     return None
 
 
@@ -158,8 +158,8 @@ def build_inline_comments(scan: dict, remediation: dict, added: dict[str, list[i
             # Dependency units have no source location; anchor on the manifest line they edited.
             anchor = _manifest_anchor(unit, added, root)
             if anchor:
-                path, line, name = anchor
-                target = unit.get("target_version") or ""
+                path, line, name, new_version = anchor
+                target = unit.get("target_version") or new_version
                 comments.append({"path": path, "line": line, "side": "RIGHT",
                                  "body": _dependency_comment(unit, findings, name, target)})
         if len(comments) >= MAX_INLINE:
